@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<meta name="color-scheme" content="dark" />
+	<title>Crystal Co-op — Fireboy &amp; Watergirl</title>
+	<link rel="stylesheet" href="./renderer.css" />
+</head>
+<body>
+	<!-- Top 56px Co-op Control Bar -->
+	<header class="topbar">
+		<div class="left-group">
+			<span class="brand-gem" aria-hidden="true"></span>
+			<span class="brand-title">Crystal Co-op</span>
+
+			<div class="mode-switch" role="group" aria-label="App mode">
+				<button type="button" id="hostModeBtn" aria-pressed="true">Host Game</button>
+				<button type="button" id="guestModeBtn" aria-pressed="false">Join Friend</button>
+			</div>
+		</div>
+
+		<!-- Host controls -->
+		<div class="host-controls" id="hostControls" role="toolbar" aria-label="Host room controls">
+			<button type="button" id="hostRoleBtn" class="role-btn fire" title="Click to swap who plays Fireboy and who plays Watergirl">
+				You: Fireboy (Arrows)
+			</button>
+
+			<button type="button" id="startRoomBtn" class="primary">Start Co-op Room</button>
+
+			<div class="room-active" id="roomActiveGroup" hidden>
+				<span class="room-code" id="roomCodeBadge">------</span>
+				<button type="button" id="copyLinkBtn" class="primary">Copy Invite Link</button>
+				<button type="button" id="stopRoomBtn" class="danger">Stop</button>
+			</div>
+
+			<span class="status-pill" id="hostStatusPill" data-state="idle">Offline</span>
+			<button type="button" id="reloadGameBtn" title="Reload game">↻</button>
+			<button type="button" id="settingsBtn" aria-pressed="false" title="Server &amp; Game URL settings">⚙</button>
+		</div>
+
+		<!-- Guest controls (shown in Join Friend mode) -->
+		<div class="guest-controls" id="guestControls" hidden>
+			<span class="role-btn water" id="guestRoleBadge">You: Watergirl</span>
+			<span class="status-pill" id="guestPingBadge">-- ms</span>
+			<button type="button" id="guestRemapBtn" aria-pressed="true">Auto-Remap: ON</button>
+			<button type="button" id="guestMuteBtn" aria-pressed="false">Audio: ON</button>
+			<button type="button" id="guestLeaveBtn" class="danger" hidden>Leave</button>
+			<button type="button" id="guestSettingsBtn" aria-pressed="false" title="Server settings">⚙</button>
+		</div>
+	</header>
+
+	<!-- Collapsible 56px Settings Strip (pushes gameView down cleanly without overlapping) -->
+	<section class="settings-bar" id="settingsBar" hidden aria-label="Connection settings">
+		<label class="setting-field">
+			<span>Cloudflare Server URL</span>
+			<input id="serverUrlInput" type="url" placeholder="https://crystal-coop.your-subdomain.workers.dev" />
+		</label>
+		<label class="setting-field" id="gameUrlField">
+			<span>Game URL</span>
+			<input id="gameUrlInput" type="url" />
+		</label>
+		<button type="button" id="saveSettingsBtn" class="primary">Save &amp; Apply</button>
+		<span class="setting-feedback" id="settingsFeedback" role="status"></span>
+	</section>
+
+	<!-- Main area: in Host mode this sits behind WebContentsView; in Guest mode it renders the live stream -->
+	<main class="main-area" id="mainArea">
+		<div class="host-backdrop" id="hostBackdrop">
+			<p id="gameLoadText">Loading Fireboy &amp; Watergirl Crystal Temple...</p>
+		</div>
+
+		<!-- Guest Join + Video View -->
+		<section class="guest-stage" id="guestStage" hidden>
+			<div class="join-card" id="guestLobbyCard">
+				<h1>Join a Friend's Game</h1>
+				<p class="muted">
+					Paste the room code from your friend (or use the Cloudflare link in any browser).
+				</p>
+				<form id="guestJoinForm" class="join-form">
+					<input
+						id="guestRoomInput"
+						type="text"
+						placeholder="ROOM CODE (e.g. K7M9P2)"
+						autocomplete="off"
+						autocapitalize="characters"
+						spellcheck="false"
+						required
+					/>
+					<button type="submit" class="primary">Join Room</button>
+				</form>
+				<p class="error-text" id="guestError" role="alert" hidden></p>
+				<p class="tiny-note">
+					Server: <code id="guestServerPreview"></code>
+				</p>
+			</div>
+
+			<div class="guest-video-wrap" id="guestVideoWrap" hidden tabindex="0">
+				<video id="guestVideo" autoplay playsinline></video>
+				<div class="video-overlay" id="guestOverlay">
+					<p id="guestOverlayText">Connecting to host...</p>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<p id="liveStatus" role="status" class="sr-only"></p>
+	<script src="./renderer.js"></script>
+</body>
+</html>

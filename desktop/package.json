@@ -1,0 +1,44 @@
+{
+  "name": "crystal-coop",
+  "version": "1.0.0",
+  "description": "Fireboy & Watergirl Crystal Temple — Remote Co-op Desktop App",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:appimage": "electron-builder --linux AppImage"
+  },
+  "author": "Crystal Co-op",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.crystalcoop.app",
+    "productName": "Crystal-Coop",
+    "artifactName": "Crystal-Coop-${version}-${arch}.${ext}",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer.html",
+      "renderer.js",
+      "renderer.css",
+      "build/icon.png"
+    ],
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        }
+      ],
+      "category": "Game",
+      "icon": "build/icon.png",
+      "synopsis": "Online co-op companion for Fireboy & Watergirl Crystal Temple"
+    }
+  }
+}

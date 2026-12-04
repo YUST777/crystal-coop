@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<meta name="color-scheme" content="dark light" />
+	<title>Crystal Co-op — Fireboy &amp; Watergirl Online Multiplayer</title>
+	<link rel="stylesheet" href="/client/styles.css" />
+</head>
+<body>
+	<header class="topbar">
+		<div class="brand">
+			<span class="brand-gem" aria-hidden="true"></span>
+			<span class="brand-title">Crystal Co-op</span>
+			<span class="pill" id="connectionBadge" data-state="idle">Not connected</span>
+		</div>
+
+		<div role="toolbar" focusgroup="toolbar wrap" aria-label="Session controls" class="toolbar-controls">
+			<div role="group" aria-label="Player info" class="control-group">
+				<span class="role-chip" id="roleBadge" data-role="watergirl">Watergirl</span>
+				<span class="metric-chip" id="pingBadge" title="Input latency">-- ms</span>
+			</div>
+			<span role="separator" aria-orientation="vertical"></span>
+			<div role="group" aria-label="Stream controls" class="control-group">
+				<button type="button" id="remapBtn" aria-pressed="true" title="Let both WASD and Arrow keys control your assigned character">
+					Auto-Remap: ON
+				</button>
+				<button type="button" id="muteBtn" aria-pressed="false" title="Mute or unmute game audio">
+					Audio: ON
+				</button>
+				<button type="button" id="fullscreenBtn" title="Toggle fullscreen">
+					Fullscreen
+				</button>
+				<button type="button" id="leaveBtn" class="danger" hidden>
+					Leave
+				</button>
+			</div>
+		</div>
+	</header>
+
+	<main class="stage" id="stage">
+		<!-- Join Lobby -->
+		<section class="lobby-card" id="lobbyCard" aria-labelledby="lobbyHeading">
+			<div class="lobby-header">
+				<h1 id="lobbyHeading">Play Fireboy &amp; Watergirl Together</h1>
+				<p class="subtitle">
+					Enter your friend's room code to join their live Crystal Temple game right in your browser — zero downloads needed.
+				</p>
+			</div>
+
+			<form id="joinForm" class="join-form" novalidate>
+				<label for="roomInput" class="field-label">Room Code</label>
+				<div class="input-row">
+					<input
+						id="roomInput"
+						name="room"
+						type="text"
+						autocomplete="off"
+						autocapitalize="characters"
+						spellcheck="false"
+						placeholder="e.g. K7M9P2"
+						maxlength="24"
+						required
+					/>
+					<button type="submit" id="joinBtn" class="primary">Join Game</button>
+				</div>
+				<p id="formError" class="field-error" role="alert" hidden></p>
+			</form>
+
+			<div class="controls-guide">
+				<div class="guide-box fire">
+					<strong>Fireboy</strong>
+					<span>Arrow Keys (or WASD with Auto-Remap)</span>
+				</div>
+				<div class="guide-box water">
+					<strong>Watergirl</strong>
+					<span>WASD (or Arrow Keys with Auto-Remap)</span>
+				</div>
+			</div>
+
+			<div class="download-row">
+				<a
+					class="download-btn"
+					href="https://github.com/YUST777/crystal-coop/releases/download/v1.0.0/Crystal-Coop-1.0.0-x86_64.AppImage"
+					download
+				>
+					Download Linux AppImage (v1.0.0)
+				</a>
+				<p class="host-hint">
+					Play right here in your browser to join a friend, or download the <strong>Crystal-Coop AppImage</strong> to host the live Friv game yourself.
+				</p>
+			</div>
+		</section>
+
+		<!-- Live Game Stream -->
+		<section class="player-shell" id="playerShell" hidden>
+			<div class="video-frame" id="videoFrame" tabindex="0" aria-label="Live Fireboy and Watergirl game stream. Click to focus keyboard controls.">
+				<video id="remoteVideo" autoplay playsinline></video>
+				<div class="video-overlay" id="videoOverlay">
+					<div class="spinner" aria-hidden="true"></div>
+					<p id="overlayMessage">Waiting for host video stream...</p>
+					<button type="button" id="unmutePromptBtn" class="primary" hidden>Click to Enable Sound &amp; Focus</button>
+				</div>
+				<div class="focus-hint" id="focusHint" hidden>
+					Click the game screen to send keyboard controls
+				</div>
+			</div>
+
+			<div class="touch-pad" id="touchPad" aria-label="Touch game controls">
+				<div class="touch-dpad">
+					<button type="button" class="touch-key" data-dir="left" aria-label="Move left">◀</button>
+					<button type="button" class="touch-key" data-dir="right" aria-label="Move right">▶</button>
+				</div>
+				<button type="button" class="touch-key jump" data-dir="up" aria-label="Jump">▲ JUMP</button>
+			</div>
+		</section>
+	</main>
+
+	<p id="statusLive" role="status" class="sr-only"></p>
+
+	<script type="module" src="/client/main.js"></script>
+</body>
+</html>
