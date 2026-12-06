@@ -321,23 +321,39 @@ button.danger {
 	gap: 10px;
 }
 
+.download-buttons {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+}
+
 .download-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	padding: 10px 14px;
+	padding: 10px 12px;
 	border-radius: 10px;
 	border: 1px solid rgba(56, 189, 248, 0.45);
 	background: var(--water-soft);
 	color: #bae6fd;
-	font-size: 0.88rem;
+	font-size: 0.84rem;
 	font-weight: 700;
 	text-decoration: none;
+	text-align: center;
+}
+
+.download-btn.win {
+	border-color: rgba(255, 107, 53, 0.45);
+	background: var(--fire-soft);
+	color: #ffd0bc;
 }
 
 @media (hover: hover) {
 	.download-btn:hover {
 		background: rgba(56, 189, 248, 0.25);
+	}
+	.download-btn.win:hover {
+		background: rgba(255, 107, 53, 0.26);
 	}
 }
 

@@ -5,7 +5,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:appimage": "electron-builder --linux AppImage"
+    "build:appimage": "electron-builder --linux AppImage",
+    "build:win": "electron-builder --win portable"
   },
   "author": "Crystal Co-op",
   "license": "MIT",
@@ -39,6 +40,16 @@
       "category": "Game",
       "icon": "build/icon.png",
       "synopsis": "Online co-op companion for Fireboy & Watergirl Crystal Temple"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Crystal-Coop-${version}-win-${arch}.${ext}"
     }
   }
 }
