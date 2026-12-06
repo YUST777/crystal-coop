@@ -1,0 +1,12 @@
+[package]
+name = "coop-core"
+version = "3.0.0"
+edition = "2021"
+description = "Shared native runtime, secure storage, OTA mod loader, and GitHub auto-updater"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

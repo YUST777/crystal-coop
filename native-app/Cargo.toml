@@ -1,15 +1,6 @@
-[package]
-name = "crystal-coop"
-version = "2.2.0"
-edition = "2021"
-description = "Tiny native real-multiplayer client for Fireboy & Watergirl Crystal Temple"
-
-[dependencies]
-tao = "0.38"
-wry = "0.58"
-
-[target.'cfg(windows)'.build-dependencies]
-winres = "0.1"
+[workspace]
+resolver = "2"
+members = ["coop-core", "fw-app", "ff2-app"]
 
 [profile.release]
 opt-level = "z"

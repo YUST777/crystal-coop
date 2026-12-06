@@ -1,0 +1,3 @@
+/mod/*
+  Cache-Control: public, max-age=60, must-revalidate
+  Access-Control-Allow-Origin: *

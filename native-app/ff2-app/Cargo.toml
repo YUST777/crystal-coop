@@ -1,0 +1,12 @@
+[package]
+name = "farm-frenzy-2-coop"
+version = "3.0.0"
+edition = "2021"
+description = "Farm Frenzy 2 — standalone co-op desktop app"
+
+[dependencies]
+coop-core = { path = "../coop-core" }
+wry = "0.58"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

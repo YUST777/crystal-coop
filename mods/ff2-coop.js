@@ -1,0 +1,596 @@
+(() => {
+	"use strict";
+
+	const IS_OUTER =
+		location.hostname.includes("puzzle-games.com") &&
+		location.pathname.toLowerCase().includes("farm");
+	const IS_GAME =
+		location.hostname.includes("htmlgames.com") &&
+		location.pathname.toLowerCase().includes("farmfrenzy2");
+
+	if (!IS_OUTER && !IS_GAME) return;
+	if (window.__FF2_COOP_V3__) return;
+	window.__FF2_COOP_V3__ = true;
+
+	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
+	const APP_VERSION = window.__CC_APP_VERSION__ || "3.0.0";
+
+	function postIpc(msg) {
+		if (window.ipc && typeof window.ipc.postMessage === "function") {
+			window.ipc.postMessage(msg);
+			return true;
+		}
+		return false;
+	}
+
+	function toggleFullscreen() {
+		if (postIpc("toggle-fullscreen")) return;
+		if (document.fullscreenElement) {
+			document.exitFullscreen().catch(() => {});
+		} else {
+			document.documentElement.requestFullscreen().catch(() => {});
+		}
+	}
+
+	window.addEventListener("keydown", (e) => {
+		if (e.key === "F11") {
+			e.preventDefault();
+			toggleFullscreen();
+		}
+	});
+
+	// =========================================================================
+	// OUTER PAGE: Unslopped Graphite Top Bar + Cloudflare WebSocket Room
+	// =========================================================================
+	if (IS_OUTER) {
+		const state = {
+			role: null,
+			roomCode: null,
+			wsConnected: false,
+			peerOnline: false,
+			pingMs: null,
+			minimized: false,
+			updateTag: window.__CC_PENDING_UPDATE__ || null,
+			updateBusy: false,
+		};
+
+		let ws = null;
+		let pingTimer = null;
+		let reconnectTimer = null;
+		let hud = null;
+
+		function genCode() {
+			const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+			const b = new Uint8Array(6);
+			crypto.getRandomValues(b);
+			let out = "";
+			for (let i = 0; i < b.length; i++) out += chars[b[i] % chars.length];
+			return out;
+		}
+
+		function sendNet(obj) {
+			if (ws && ws.readyState === WebSocket.OPEN) {
+				ws.send(JSON.stringify(obj));
+			}
+		}
+
+		function toFrames(msg) {
+			document.querySelectorAll("iframe").forEach((f) => {
+				try {
+					f.contentWindow?.postMessage({ __ff2_down: true, ...msg }, "*");
+				} catch {}
+			});
+		}
+
+		function disconnect() {
+			clearTimeout(reconnectTimer);
+			clearInterval(pingTimer);
+			reconnectTimer = null;
+			pingTimer = null;
+			if (ws) {
+				try {
+					ws.onclose = null;
+					ws.close();
+				} catch {}
+				ws = null;
+			}
+			state.role = null;
+			state.roomCode = null;
+			state.wsConnected = false;
+			state.peerOnline = false;
+			state.pingMs = null;
+			toFrames({ kind: "room-off" });
+			updateHud();
+		}
+
+		function connect(role, rawCode) {
+			disconnect();
+			const code = String(rawCode || "")
+				.trim()
+				.toUpperCase()
+				.replace(/[^A-Z0-9-]/g, "");
+			if (code.length < 3) return;
+			state.role = role;
+			state.roomCode = code;
+			localStorage.setItem("ff2_last_room", code);
+			updateHud();
+
+			const wsBase = SERVER_URL.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
+			ws = new WebSocket(`${wsBase}/api/ws?room=FF2-${encodeURIComponent(code)}&role=${role}`);
+
+			ws.onopen = () => {
+				state.wsConnected = true;
+				updateHud();
+				pingTimer = setInterval(() => {
+					sendNet({ type: "ping", ts: performance.now() });
+				}, 2500);
+			};
+
+			ws.onmessage = (ev) => {
+				let msg;
+				try {
+					msg = JSON.parse(ev.data);
+				} catch {
+					return;
+				}
+				if (msg.type === "pong" && typeof msg.ts === "number") {
+					state.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
+					updateHud();
+				} else if (msg.type === "welcome") {
+					state.peerOnline = Boolean(msg.peerPresent);
+					updateHud();
+				} else if (msg.type === "peer-joined") {
+					state.peerOnline = true;
+					updateHud();
+				} else if (msg.type === "peer-left") {
+					state.peerOnline = false;
+					toFrames({ kind: "peer-left" });
+					updateHud();
+				} else if (
+					msg.type === "cursor" ||
+					msg.type === "pdown" ||
+					msg.type === "pup"
+				) {
+					toFrames({ kind: msg.type, nx: msg.nx, ny: msg.ny, b: msg.b });
+				}
+			};
+
+			ws.onclose = () => {
+				state.wsConnected = false;
+				state.peerOnline = false;
+				clearInterval(pingTimer);
+				pingTimer = null;
+				updateHud();
+				if (state.role && state.roomCode) {
+					const r = state.role;
+					const c = state.roomCode;
+					reconnectTimer = setTimeout(() => {
+						if (state.role === r && state.roomCode === c) connect(r, c);
+					}, 2000);
+				}
+			};
+		}
+
+		window.addEventListener("message", (ev) => {
+			const d = ev.data;
+			if (!d || !d.__ff2_up || !state.role || !state.peerOnline) return;
+			if (d.kind === "cursor" || d.kind === "pdown" || d.kind === "pup") {
+				sendNet({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
+			}
+		});
+
+		function mountHud() {
+			if (hud || !document.body) return;
+			const st = document.createElement("style");
+			st.textContent = `
+				body { background: #141415 !important; }
+				.embed-game { border-radius: 12px !important; overflow: hidden !important; }
+			`;
+			document.head?.appendChild(st);
+
+			const host = document.createElement("div");
+			host.id = "ff2-coop-hud";
+			host.style.cssText =
+				"position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;";
+			const shadow = host.attachShadow({ mode: "open" });
+
+			shadow.innerHTML = `
+				<style>
+					:host {
+						--bg: #141415;
+						--surface: #19191b;
+						--raised: #232325;
+						--hover: #2b2b2e;
+						--hairline: rgba(237, 237, 237, 0.09);
+						--hairline-strong: rgba(237, 237, 237, 0.16);
+						--text: #ededed;
+						--secondary: #a1a1a6;
+						--muted: #85858b;
+						--accent: #6b9e78;
+						--ok: #4cc38a;
+						--ease: cubic-bezier(0.22, 1, 0.36, 1);
+						font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+					}
+					* { box-sizing: border-box; }
+					.bar {
+						height: 40px;
+						padding: 4px 8px;
+						border-radius: 10px;
+						background: var(--surface);
+						border: 1px solid var(--hairline-strong);
+						box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 24px rgba(0,0,0,0.45);
+						display: flex;
+						align-items: center;
+						gap: 6px;
+						color: var(--text);
+						font-size: 13px;
+						user-select: none;
+						white-space: nowrap;
+					}
+					.brand {
+						display: inline-flex;
+						align-items: center;
+						gap: 6px;
+						padding: 0 6px;
+						height: 30px;
+						border-radius: 6px;
+						cursor: pointer;
+						color: var(--text);
+						font-weight: 500;
+						transition: background-color 140ms var(--ease);
+					}
+					.brand:hover { background: var(--raised); }
+					.brand-dot {
+						width: 8px;
+						height: 8px;
+						border-radius: 2px;
+						background: var(--accent);
+						flex-shrink: 0;
+					}
+					.sep { width: 1px; height: 18px; background: var(--hairline); margin: 0 2px; }
+					button {
+						appearance: none;
+						height: 30px;
+						padding: 0 10px;
+						border-radius: 6px;
+						border: 1px solid var(--hairline);
+						background: var(--raised);
+						color: var(--text);
+						font: inherit;
+						font-size: 12.5px;
+						font-weight: 500;
+						display: inline-flex;
+						align-items: center;
+						gap: 6px;
+						cursor: pointer;
+						transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 110ms var(--ease);
+					}
+					button:hover { background: var(--hover); border-color: var(--hairline-strong); }
+					button:active { transform: scale(0.98); }
+					button.icon-only { padding: 0; width: 30px; justify-content: center; color: var(--secondary); }
+					button.icon-only:hover { color: var(--text); }
+					button.primary { background: var(--text); color: var(--bg); border-color: transparent; }
+					button.primary:hover { background: #ffffff; }
+					button.quiet { background: transparent; border-color: transparent; color: var(--secondary); }
+					button.quiet:hover { background: var(--raised); color: var(--text); }
+					button.update { background: var(--raised); border-color: rgba(107,158,120,0.45); color: var(--accent); }
+					input {
+						width: 86px;
+						height: 30px;
+						padding: 0 8px;
+						border-radius: 6px;
+						border: 1px solid var(--hairline);
+						background: var(--bg);
+						color: var(--text);
+						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+						font-size: 12px;
+						font-weight: 500;
+						letter-spacing: 0.06em;
+						text-transform: uppercase;
+						outline: none;
+					}
+					input:focus { border-color: var(--hairline-strong); }
+					.code {
+						height: 30px;
+						padding: 0 10px;
+						border-radius: 6px;
+						background: var(--bg);
+						border: 1px solid var(--hairline);
+						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+						font-size: 12px;
+						font-weight: 500;
+						letter-spacing: 0.06em;
+						color: var(--text);
+						display: inline-flex;
+						align-items: center;
+						font-variant-numeric: tabular-nums;
+					}
+					.status {
+						display: inline-flex;
+						align-items: center;
+						gap: 6px;
+						padding: 0 6px;
+						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+						font-size: 12px;
+						color: var(--muted);
+						font-variant-numeric: tabular-nums;
+					}
+					.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+					.dot.ok { background: var(--ok); }
+					.dot.wait { background: var(--accent); }
+					.row { display: inline-flex; align-items: center; gap: 6px; }
+					[hidden] { display: none !important; }
+				</style>
+				<div class="bar">
+					<span class="brand" id="minToggle" title="Collapse or expand bar">
+						<span class="brand-dot" aria-hidden="true"></span>
+						<span id="brandLabel">Farm Frenzy 2</span>
+					</span>
+
+					<span class="row" id="fullWrap">
+						<span class="sep"></span>
+						<button type="button" class="icon-only" id="focusBtn" title="Center game">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="reloadBtn" title="Reload">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+						<span class="sep"></span>
+
+						<span class="row" id="idleGroup">
+							<button type="button" class="primary" id="hostBtn">Host room</button>
+							<input id="codeInput" placeholder="Code" maxlength="16" />
+							<button type="button" id="joinBtn">Join</button>
+						</span>
+
+						<span class="row" id="activeGroup" hidden>
+							<span class="code" id="codePill">------</span>
+							<button type="button" class="primary" id="copyBtn">Copy</button>
+							<span class="status">
+								<span class="dot" id="dot"></span>
+								<span id="statusText">Connecting</span>
+							</span>
+							<button type="button" class="quiet" id="leaveBtn">Leave</button>
+						</span>
+
+						<button type="button" class="update" id="updateBtn" hidden>Update</button>
+					</span>
+				</div>
+			`;
+
+			document.body.appendChild(host);
+			const codeInput = shadow.getElementById("codeInput");
+			const lastRoom = localStorage.getItem("ff2_last_room");
+			if (lastRoom) codeInput.placeholder = lastRoom;
+			for (const ev of ["keydown", "keyup", "keypress"]) {
+				codeInput.addEventListener(ev, (e) => e.stopPropagation());
+			}
+
+			hud = {
+				brandLabel: shadow.getElementById("brandLabel"),
+				fullWrap: shadow.getElementById("fullWrap"),
+				idleGroup: shadow.getElementById("idleGroup"),
+				activeGroup: shadow.getElementById("activeGroup"),
+				codeInput,
+				codePill: shadow.getElementById("codePill"),
+				copyBtn: shadow.getElementById("copyBtn"),
+				dot: shadow.getElementById("dot"),
+				statusText: shadow.getElementById("statusText"),
+				updateBtn: shadow.getElementById("updateBtn"),
+			};
+
+			shadow.getElementById("minToggle").addEventListener("click", () => {
+				state.minimized = !state.minimized;
+				updateHud();
+			});
+			shadow.getElementById("focusBtn").addEventListener("click", () => {
+				document.querySelector(".embed-game")?.scrollIntoView({ behavior: "smooth", block: "center" });
+			});
+			shadow.getElementById("fsBtn").addEventListener("click", toggleFullscreen);
+			shadow.getElementById("reloadBtn").addEventListener("click", () => location.reload());
+			shadow.getElementById("hostBtn").addEventListener("click", () => connect("host", genCode()));
+
+			const doJoin = () => {
+				const c = codeInput.value.trim() || codeInput.placeholder.trim();
+				if (c && c.toLowerCase() !== "code" && c.length >= 3) connect("guest", c);
+			};
+			shadow.getElementById("joinBtn").addEventListener("click", doJoin);
+			codeInput.addEventListener("keydown", (e) => {
+				if (e.key === "Enter") {
+					e.preventDefault();
+					doJoin();
+				}
+			});
+
+			hud.copyBtn.addEventListener("click", async () => {
+				if (!state.roomCode) return;
+				try {
+					await navigator.clipboard.writeText(state.roomCode);
+					hud.copyBtn.textContent = "Copied";
+				} catch {
+					prompt("Room code", state.roomCode);
+				}
+				setTimeout(() => {
+					if (hud) hud.copyBtn.textContent = "Copy";
+				}, 1200);
+			});
+
+			shadow.getElementById("leaveBtn").addEventListener("click", disconnect);
+			hud.updateBtn.addEventListener("click", () => {
+				if (state.updateBusy) return;
+				state.updateBusy = true;
+				hud.updateBtn.textContent = "Updating...";
+				postIpc("apply-update");
+			});
+
+			updateHud();
+			setTimeout(() => {
+				document.querySelector(".embed-game")?.scrollIntoView({ behavior: "instant", block: "center" });
+			}, 500);
+		}
+
+		function updateHud() {
+			if (!hud) return;
+			const active = Boolean(state.role);
+			if (state.minimized) {
+				hud.fullWrap.hidden = true;
+				hud.brandLabel.textContent = active
+					? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs} ms` : ""}`
+					: `v${APP_VERSION}`;
+				return;
+			}
+			hud.fullWrap.hidden = false;
+			hud.brandLabel.textContent = "Farm Frenzy 2";
+			hud.idleGroup.hidden = active;
+			hud.activeGroup.hidden = !active;
+			if (state.updateTag) {
+				hud.updateBtn.hidden = false;
+				if (!state.updateBusy) hud.updateBtn.textContent = `Update ${state.updateTag}`;
+			} else {
+				hud.updateBtn.hidden = true;
+			}
+			if (active) {
+				hud.codePill.textContent = state.roomCode;
+				if (state.peerOnline) {
+					hud.dot.className = "dot ok";
+					hud.statusText.textContent = state.pingMs ? `${state.pingMs} ms` : "Synced";
+				} else if (state.wsConnected) {
+					hud.dot.className = "dot wait";
+					hud.statusText.textContent = state.role === "host" ? "Waiting" : "Joining";
+				} else {
+					hud.dot.className = "dot";
+					hud.statusText.textContent = "Offline";
+				}
+			}
+		}
+
+		window.__ccSetUpdate = (tag, status) => {
+			if (status === "error") {
+				state.updateBusy = false;
+				if (hud) hud.updateBtn.textContent = `Retry ${state.updateTag || ""}`.trim();
+				return;
+			}
+			state.updateTag = tag || null;
+			updateHud();
+		};
+
+		if (document.readyState === "loading") {
+			document.addEventListener("DOMContentLoaded", mountHud, { once: true });
+		} else {
+			mountHud();
+		}
+		return;
+	}
+
+	// =========================================================================
+	// INNER GAME IFRAME: Pure DOM 30 Hz Dual-Cursor + Pointer Co-op
+	// =========================================================================
+
+	let lastCursorAt = 0;
+	let remoteGuard = false;
+	let friendCursor = null;
+
+	function ensureCursor() {
+		if (friendCursor || !document.body) return friendCursor;
+		const el = document.createElement("div");
+		el.style.cssText =
+			"position:fixed;top:0;left:0;width:22px;height:22px;pointer-events:none;z-index:2147483647;display:none;will-change:transform;transition:transform 45ms linear;";
+		el.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 3L19 11L12 13L9 20L4 3Z" fill="#6b9e78" stroke="#141415" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:16px;top:14px;background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:4px;padding:1px 5px;font:500 10px system-ui,sans-serif;white-space:nowrap;">Friend</span>`;
+		document.body.appendChild(el);
+		friendCursor = el;
+		return el;
+	}
+
+	function ripple(x, y) {
+		const r = document.createElement("div");
+		r.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:50%;border:1.5px solid #6b9e78;pointer-events:none;z-index:2147483646;transition:transform 240ms cubic-bezier(0.22,1,0.36,1),opacity 240ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.4);opacity:0.95;`;
+		document.body.appendChild(r);
+		requestAnimationFrame(() => {
+			r.style.transform = "scale(1.55)";
+			r.style.opacity = "0";
+		});
+		setTimeout(() => r.remove(), 260);
+	}
+
+	function normCoords(e) {
+		const c = document.querySelector("canvas");
+		if (!c) return null;
+		const rect = c.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return null;
+		const nx = (e.clientX - rect.left) / rect.width;
+		const ny = (e.clientY - rect.top) / rect.height;
+		if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+		return { nx: Math.round(nx * 1000) / 1000, ny: Math.round(ny * 1000) / 1000 };
+	}
+
+	window.addEventListener("pointermove", (e) => {
+		if (remoteGuard) return;
+		const now = performance.now();
+		if (now - lastCursorAt < 33) return;
+		const pt = normCoords(e);
+		if (!pt) return;
+		lastCursorAt = now;
+		try {
+			window.top.postMessage({ __ff2_up: true, kind: "cursor", ...pt }, "*");
+		} catch {}
+	}, true);
+
+	window.addEventListener("pointerdown", (e) => {
+		if (remoteGuard || !e.isTrusted) return;
+		const pt = normCoords(e);
+		if (!pt) return;
+		try {
+			window.top.postMessage({ __ff2_up: true, kind: "pdown", ...pt, b: e.button }, "*");
+		} catch {}
+	}, true);
+
+	window.addEventListener("pointerup", (e) => {
+		if (remoteGuard || !e.isTrusted) return;
+		const pt = normCoords(e);
+		if (!pt) return;
+		try {
+			window.top.postMessage({ __ff2_up: true, kind: "pup", ...pt, b: e.button }, "*");
+		} catch {}
+	}, true);
+
+	window.addEventListener("message", (ev) => {
+		const d = ev.data;
+		if (!d || !d.__ff2_down) return;
+		if (d.kind === "peer-left" || d.kind === "room-off") {
+			if (friendCursor) friendCursor.style.display = "none";
+			return;
+		}
+		const c = document.querySelector("canvas");
+		if (!c) return;
+		const rect = c.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		const x = rect.left + d.nx * rect.width;
+		const y = rect.top + d.ny * rect.height;
+
+		const cur = ensureCursor();
+		if (cur) {
+			cur.style.display = "block";
+			cur.style.transform = `translate3d(${x - 2}px, ${y - 2}px, 0)`;
+		}
+
+		remoteGuard = true;
+		try {
+			if (d.kind === "pdown") {
+				ripple(x, y);
+				const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: d.b || 0, buttons: 1 };
+				c.dispatchEvent(new PointerEvent("pointerdown", { ...opts, pointerId: 2, pointerType: "mouse" }));
+				c.dispatchEvent(new MouseEvent("mousedown", opts));
+			} else if (d.kind === "pup") {
+				const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: d.b || 0, buttons: 0 };
+				c.dispatchEvent(new PointerEvent("pointerup", { ...opts, pointerId: 2, pointerType: "mouse" }));
+				c.dispatchEvent(new MouseEvent("mouseup", opts));
+				c.dispatchEvent(new MouseEvent("click", opts));
+			}
+		} finally {
+			remoteGuard = false;
+		}
+	});
+})();
