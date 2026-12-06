@@ -3,77 +3,150 @@
 <head>
 	<meta charset="UTF-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-	<meta name="color-scheme" content="dark light" />
-	<title>Crystal Co-op v2.2 — Fireboy &amp; Watergirl + Farm Frenzy 2</title>
+	<meta name="color-scheme" content="dark" />
+	<title>Crystal Co-op</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+	<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
 	<link rel="stylesheet" href="/client/styles.css" />
 </head>
 <body>
-	<header class="topbar">
-		<div class="brand">
-			<span class="brand-gem" aria-hidden="true"></span>
-			<span class="brand-title">Crystal Co-op</span>
-			<span class="pill" id="connectionBadge" data-state="connected">v2.2.0 · 2 Co-op Games</span>
-		</div>
-		<div class="toolbar-controls">
-			<a class="nav-link" href="https://github.com/YUST777/crystal-coop/releases/tag/v2.2.0" target="_blank" rel="noopener">
-				GitHub v2.2.0
+	<header class="header">
+		<div class="header-inner">
+			<a class="wordmark" href="/">
+				<svg class="mark" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+					<path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.2L7.5 4.5H12.5C13.33 4.5 14 5.17 14 6V11.5C14 12.33 13.33 13 12.5 13H3.5C2.67 13 2 12.33 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+				</svg>
+				<span>Crystal Co-op</span>
 			</a>
+			<nav class="meta-nav" aria-label="Release links">
+				<span class="version">v2.2.0</span>
+				<a class="text-link" href="https://github.com/YUST777/crystal-coop/releases/tag/v2.2.0" target="_blank" rel="noopener">GitHub</a>
+			</nav>
 		</div>
 	</header>
 
-	<main class="stage">
-		<section class="lobby-card" aria-labelledby="lobbyHeading">
-			<div class="lobby-header">
-				<h1 id="lobbyHeading">Fireboy &amp; Watergirl + Farm Frenzy 2 Co-op</h1>
-				<p class="subtitle">
-					Play both official games online with a friend inside one tiny native app (~598 KB Windows / 1.5 MB Linux) powered by your Cloudflare live sync server—no screen-sharing!
-				</p>
-			</div>
-
-			<div class="download-row" style="border-top:none;padding-top:0;">
-				<span class="field-label">Download Tiny App (v2.2.0 — Includes Both Games)</span>
-				<div class="download-buttons">
-					<a
-						class="download-btn win"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-win-x64.exe"
-						download
-					>
-						Download Windows (.exe · 598 KB)
-					</a>
-					<a
-						class="download-btn"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-x86_64.AppImage"
-						download
-					>
-						Download Linux (.AppImage · 1.5 MB)
-					</a>
-				</div>
-			</div>
-
-			<div class="controls-guide">
-				<div class="guide-box fire">
-					<strong>🔥 Fireboy &amp; Watergirl Crystal Temple</strong>
-					<span>Real Box2D physics + input + level sync. Both players can use Arrows or WASD.</span>
-				</div>
-				<div class="guide-box water">
-					<strong>🐄 Farm Frenzy 2</strong>
-					<span>Click <strong>🐄 FF2</strong> in the top bar for live dual-cursor + shared farm click co-op.</span>
-				</div>
-			</div>
-
-			<ol class="steps-list">
-				<li>Download and open the app on Windows (<code>.exe</code>) or Linux (<code>.AppImage</code>).</li>
-				<li>Use the top bar to switch between <strong>🔥 F&amp;W</strong> and <strong>🐄 FF2</strong> anytime (or launch with <code>--ff2</code>).</li>
-				<li>Player 1 clicks <strong>Host Room / Host Co-op</strong> → <strong>Copy Code</strong>; Player 2 pastes the code → clicks <strong>Join</strong>.</li>
-			</ol>
-
-			<p class="host-hint">
-				Official game sources:
-				<a href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">Fireboy &amp; Watergirl on Friv</a>
-				·
-				<a href="https://puzzle-games.com/game/Farm%20Frenzy%202" target="_blank" rel="noopener">Farm Frenzy 2 on Puzzle Games</a>
-			</p>
+	<main class="main">
+		<section class="shelf-head">
+			<h1>Two games, played together</h1>
+			<p class="lead">Direct state sync over Cloudflare inside one lightweight desktop app</p>
 		</section>
+
+		<section class="folders" aria-label="Available co-op games">
+			<!-- Folder 01: Fireboy & Watergirl -->
+			<article class="folder folder-fw">
+				<div class="folder-top">
+					<div class="folder-tab">
+						<span class="tab-index">01</span>
+						<span class="tab-label">Box2D sync</span>
+					</div>
+					<div class="folder-sheet" aria-hidden="true">
+						<div class="sheet-bar"></div>
+						<div class="sheet-art">
+							<svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+								<path d="M12 3L19 12L12 21L5 12L12 3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+								<path d="M12 7.5L15.5 12L12 16.5L8.5 12L12 7.5Z" fill="currentColor" opacity="0.22" />
+							</svg>
+						</div>
+					</div>
+				</div>
+
+				<div class="folder-body">
+					<div class="folder-copy">
+						<h2>Fireboy &amp; Watergirl</h2>
+						<p>Crystal Temple with live physics, level, and input sync</p>
+					</div>
+
+					<div class="folder-actions">
+						<a
+							class="btn btn-primary"
+							href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-win-x64.exe"
+							download
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+								<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<span>Windows</span>
+							<span class="size">598 KB</span>
+						</a>
+						<a
+							class="btn btn-secondary"
+							href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-x86_64.AppImage"
+							download
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+								<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<span>Linux</span>
+							<span class="size">1.5 MB</span>
+						</a>
+					</div>
+
+					<div class="folder-foot">
+						<span class="foot-meta">Arrows or WASD</span>
+						<a class="foot-link" href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">Source</a>
+					</div>
+				</div>
+			</article>
+
+			<!-- Folder 02: Farm Frenzy 2 -->
+			<article class="folder folder-ff2">
+				<div class="folder-top">
+					<div class="folder-tab">
+						<span class="tab-index">02</span>
+						<span class="tab-label">Dual cursor</span>
+					</div>
+					<div class="folder-sheet" aria-hidden="true">
+						<div class="sheet-bar"></div>
+						<div class="sheet-art">
+							<svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+								<path d="M4 11.5L12 5L20 11.5V19H4V11.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+								<path d="M9.5 19V13.5H14.5V19" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+							</svg>
+						</div>
+					</div>
+				</div>
+
+				<div class="folder-body">
+					<div class="folder-copy">
+						<h2>Farm Frenzy 2</h2>
+						<p>Shared farm management with live friend cursor and clicks</p>
+					</div>
+
+					<div class="folder-actions">
+						<a
+							class="btn btn-primary"
+							href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-win-x64.exe"
+							download
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+								<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<span>Windows</span>
+							<span class="size">598 KB</span>
+						</a>
+						<a
+							class="btn btn-secondary"
+							href="https://github.com/YUST777/crystal-coop/releases/download/v2.2.0/Crystal-Coop-v2.2.0-x86_64.AppImage"
+							download
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+								<path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+							</svg>
+							<span>Linux</span>
+							<span class="size">1.5 MB</span>
+						</a>
+					</div>
+
+					<div class="folder-foot">
+						<span class="foot-meta">Switch via FF2 in bar</span>
+						<a class="foot-link" href="https://puzzle-games.com/game/Farm%20Frenzy%202" target="_blank" rel="noopener">Source</a>
+					</div>
+				</div>
+			</article>
+		</section>
+
+		<p class="footnote">Both games ship inside the same executable. Open the app, start a room, and share the six-letter code.</p>
 	</main>
 </body>
 </html>
