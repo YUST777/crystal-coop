@@ -178,6 +178,16 @@ body {
 	margin-bottom: -1px;
 }
 
+.folder-tab::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: -2px;
+	height: 3px;
+	background: var(--surface);
+}
+
 .tab-index {
 	font-family: var(--font-mono);
 	font-size: 12px;
