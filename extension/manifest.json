@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Crystal Co-op — Fireboy & Watergirl Real Multiplayer",
+  "version": "2.0.0",
+  "description": "Play Fireboy & Watergirl Crystal Temple online with a friend using real Box2D state-sync multiplayer directly on Friv (no screen-sharing!).",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Crystal Co-op Multiplayer",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.friv.com/z/games/fireboyandwatergirlcrystal/*"
+      ],
+      "js": ["coop-mod.js"],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

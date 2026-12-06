@@ -1,0 +1,85 @@
+:root {
+	color-scheme: dark;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	width: 280px;
+	background: #0e111c;
+	color: #f3f5fc;
+	font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.wrap {
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.head h1 {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 700;
+}
+
+.head p {
+	margin: 2px 0 0;
+	font-size: 11px;
+	color: #9da7c2;
+}
+
+button {
+	appearance: none;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	background: #1d2438;
+	color: #fff;
+	border-radius: 8px;
+	padding: 8px 12px;
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+button.primary {
+	background: linear-gradient(135deg, #ea580c, #0284c7);
+	border-color: transparent;
+}
+
+.join-row {
+	display: flex;
+	gap: 6px;
+}
+
+.join-row input {
+	flex: 1;
+	min-width: 0;
+	background: #090b12;
+	color: #fff;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	border-radius: 8px;
+	padding: 7px 10px;
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.note {
+	margin: 0;
+	font-size: 11px;
+	color: #9da7c2;
+	line-height: 1.4;
+}

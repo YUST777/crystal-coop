@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="color-scheme" content="dark" />
+	<title>Crystal Co-op</title>
+	<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+	<div class="wrap">
+		<div class="head">
+			<img src="icons/icon-48.png" alt="" width="28" height="28" />
+			<div>
+				<h1>Crystal Co-op v2</h1>
+				<p>Real Box2D Multiplayer on Friv</p>
+			</div>
+		</div>
+
+		<button type="button" id="openBtn" class="primary">Open Fireboy &amp; Watergirl</button>
+
+		<form id="joinForm" class="join-row">
+			<input
+				id="roomCode"
+				type="text"
+				placeholder="ROOM CODE"
+				maxlength="16"
+				autocomplete="off"
+				required
+			/>
+			<button type="submit">Join</button>
+		</form>
+
+		<p class="note">
+			Zero screen-share — both players run the real Friv game natively at 60 FPS with tiny ~3 KB/s state sync.
+		</p>
+	</div>
+	<script src="popup.js"></script>
+</body>
+</html>

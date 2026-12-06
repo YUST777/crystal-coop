@@ -4,7 +4,7 @@
 	<meta charset="UTF-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 	<meta name="color-scheme" content="dark light" />
-	<title>Crystal Co-op — Fireboy &amp; Watergirl Online Multiplayer</title>
+	<title>Crystal Co-op v2 — Fireboy &amp; Watergirl Real Multiplayer</title>
 	<link rel="stylesheet" href="/client/styles.css" />
 </head>
 <body>
@@ -12,44 +12,29 @@
 		<div class="brand">
 			<span class="brand-gem" aria-hidden="true"></span>
 			<span class="brand-title">Crystal Co-op</span>
-			<span class="pill" id="connectionBadge" data-state="idle">Not connected</span>
+			<span class="pill" id="connectionBadge" data-state="connected">v2.0 · Real Box2D Sync</span>
 		</div>
-
-		<div role="toolbar" focusgroup="toolbar wrap" aria-label="Session controls" class="toolbar-controls">
-			<div role="group" aria-label="Player info" class="control-group">
-				<span class="role-chip" id="roleBadge" data-role="watergirl">Watergirl</span>
-				<span class="metric-chip" id="pingBadge" title="Input latency">-- ms</span>
-			</div>
-			<span role="separator" aria-orientation="vertical"></span>
-			<div role="group" aria-label="Stream controls" class="control-group">
-				<button type="button" id="remapBtn" aria-pressed="true" title="Let both WASD and Arrow keys control your assigned character">
-					Auto-Remap: ON
-				</button>
-				<button type="button" id="muteBtn" aria-pressed="false" title="Mute or unmute game audio">
-					Audio: ON
-				</button>
-				<button type="button" id="fullscreenBtn" title="Toggle fullscreen">
-					Fullscreen
-				</button>
-				<button type="button" id="leaveBtn" class="danger" hidden>
-					Leave
-				</button>
-			</div>
+		<div class="toolbar-controls">
+			<a class="nav-link" href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">
+				Open Friv Game ↗
+			</a>
+			<a class="nav-link" href="https://github.com/YUST777/crystal-coop/releases/tag/v2.0.0" target="_blank" rel="noopener">
+				GitHub v2.0
+			</a>
 		</div>
 	</header>
 
-	<main class="stage" id="stage">
-		<!-- Join Lobby -->
-		<section class="lobby-card" id="lobbyCard" aria-labelledby="lobbyHeading">
+	<main class="stage">
+		<section class="lobby-card" aria-labelledby="lobbyHeading">
 			<div class="lobby-header">
-				<h1 id="lobbyHeading">Play Fireboy &amp; Watergirl Together</h1>
+				<h1 id="lobbyHeading">Fireboy &amp; Watergirl — Real Online Multiplayer</h1>
 				<p class="subtitle">
-					Enter your friend's room code to join their live Crystal Temple game right in your browser — zero downloads needed.
+					Zero screen-sharing, zero 100 MB app! Both players run the real Friv game natively at 60 FPS while syncing Box2D physics &amp; controls at ~3 KB/s over Cloudflare.
 				</p>
 			</div>
 
 			<form id="joinForm" class="join-form" novalidate>
-				<label for="roomInput" class="field-label">Room Code</label>
+				<label for="roomInput" class="field-label">Have a Room Code? Join on Friv</label>
 				<div class="input-row">
 					<input
 						id="roomInput"
@@ -62,70 +47,49 @@
 						maxlength="24"
 						required
 					/>
-					<button type="submit" id="joinBtn" class="primary">Join Game</button>
+					<button type="submit" class="primary">Launch &amp; Join</button>
 				</div>
 				<p id="formError" class="field-error" role="alert" hidden></p>
 			</form>
 
-			<div class="controls-guide">
-				<div class="guide-box fire">
-					<strong>Fireboy</strong>
-					<span>Arrow Keys (or WASD with Auto-Remap)</span>
-				</div>
-				<div class="guide-box water">
-					<strong>Watergirl</strong>
-					<span>WASD (or Arrow Keys with Auto-Remap)</span>
-				</div>
-			</div>
-
 			<div class="download-row">
+				<span class="field-label">1. Install Tiny Client (Windows, Linux &amp; macOS — 51 KB)</span>
 				<div class="download-buttons">
 					<a
 						class="download-btn win"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v1.0.0/Crystal-Coop-1.0.0-win-x64.exe"
+						href="https://github.com/YUST777/crystal-coop/releases/download/v2.0.0/Crystal-Coop-Extension-v2.0.0.zip"
 						download
 					>
-						Download Windows (.exe)
+						Chrome / Edge Extension (51 KB)
 					</a>
 					<a
 						class="download-btn"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v1.0.0/Crystal-Coop-1.0.0-x86_64.AppImage"
+						href="https://github.com/YUST777/crystal-coop/releases/download/v2.0.0/crystal-coop.user.js"
 						download
 					>
-						Download Linux (.AppImage)
+						Tampermonkey Script (29 KB)
 					</a>
 				</div>
-				<p class="host-hint">
-					Play right here in your browser to join a friend, or download the desktop app to host the live Friv game yourself.
-				</p>
-			</div>
-		</section>
-
-		<!-- Live Game Stream -->
-		<section class="player-shell" id="playerShell" hidden>
-			<div class="video-frame" id="videoFrame" tabindex="0" aria-label="Live Fireboy and Watergirl game stream. Click to focus keyboard controls.">
-				<video id="remoteVideo" autoplay playsinline></video>
-				<div class="video-overlay" id="videoOverlay">
-					<div class="spinner" aria-hidden="true"></div>
-					<p id="overlayMessage">Waiting for host video stream...</p>
-					<button type="button" id="unmutePromptBtn" class="primary" hidden>Click to Enable Sound &amp; Focus</button>
-				</div>
-				<div class="focus-hint" id="focusHint" hidden>
-					Click the game screen to send keyboard controls
-				</div>
 			</div>
 
-			<div class="touch-pad" id="touchPad" aria-label="Touch game controls">
-				<div class="touch-dpad">
-					<button type="button" class="touch-key" data-dir="left" aria-label="Move left">◀</button>
-					<button type="button" class="touch-key" data-dir="right" aria-label="Move right">▶</button>
+			<ol class="steps-list">
+				<li>Unzip <code>Crystal-Coop-Extension-v2.0.0.zip</code>, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable <strong>Developer mode</strong>, and click <strong>Load unpacked</strong>.</li>
+				<li>Open <a href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">Fireboy &amp; Watergirl Crystal Temple on Friv</a>.</li>
+				<li>Click <strong>Host Room</strong> in the top Crystal Co-op bar, click <strong>Copy Link</strong>, and send it to your friend — both games sync automatically!</li>
+			</ol>
+
+			<div class="controls-guide">
+				<div class="guide-box fire">
+					<strong>Fireboy (P1)</strong>
+					<span>Use Arrow keys or WASD (Auto-Remap ON)</span>
 				</div>
-				<button type="button" class="touch-key jump" data-dir="up" aria-label="Jump">▲ JUMP</button>
+				<div class="guide-box water">
+					<strong>Watergirl (P2)</strong>
+					<span>Use WASD or Arrow keys (Auto-Remap ON)</span>
+				</div>
 			</div>
 		</section>
 	</main>
-
-	<p id="statusLive" role="status" class="sr-only"></p>
 
 	<script type="module" src="/client/main.js"></script>
 </body>
