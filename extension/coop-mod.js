@@ -1,14 +1,477 @@
 (() => {
 	"use strict";
 
-	// Only run inside the actual game iframe (index-x.html) where fireboyandwatergirlcrystal.js lives
-	if (!location.pathname.includes("index-x.html")) return;
+	const IS_FW_FRAME =
+		location.hostname.includes("friv.com") &&
+		location.pathname.includes("index-x.html");
+	const IS_FF2_OUTER =
+		location.hostname.includes("puzzle-games.com") &&
+		location.pathname.toLowerCase().includes("farm");
+	const IS_FF2_GAME =
+		location.hostname.includes("htmlgames.com") &&
+		location.pathname.toLowerCase().includes("farmfrenzy2");
+
+	if (!IS_FW_FRAME && !IS_FF2_OUTER && !IS_FF2_GAME) return;
 	if (window.__CRYSTAL_COOP_LOADED__) return;
 	window.__CRYSTAL_COOP_LOADED__ = true;
 
 	const DEFAULT_SERVER = "https://crystal-coop.yousefmsmsallah.workers.dev";
 	const FRIV_GAME_URL =
 		"https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html";
+
+	const isNative = Boolean(window.__CRYSTAL_COOP_NATIVE__);
+
+	function toggleFullscreen() {
+		if (window.ipc && typeof window.ipc.postMessage === "function") {
+			window.ipc.postMessage("toggle-fullscreen");
+			return;
+		}
+		if (document.fullscreenElement) {
+			document.exitFullscreen().catch(() => {});
+		} else {
+			document.documentElement.requestFullscreen().catch(() => {});
+		}
+	}
+
+	function switchGame(target) {
+		if (window.ipc && typeof window.ipc.postMessage === "function") {
+			window.ipc.postMessage(target === "ff2" ? "nav:ff2" : "nav:fw");
+		} else {
+			window.top.location.href =
+				target === "ff2"
+					? "https://puzzle-games.com/game/Farm%20Frenzy%202"
+					: FRIV_GAME_URL;
+		}
+	}
+
+	// Global F11 fullscreen shortcut
+	window.addEventListener("keydown", (e) => {
+		if (e.key === "F11") {
+			e.preventDefault();
+			toggleFullscreen();
+		}
+	});
+
+	// =========================================================================
+	// MODE A: FARM FRENZY 2 — PURE DOM DUAL-CURSOR + CLICK CO-OP (NO RE)
+	// =========================================================================
+
+	if (IS_FF2_OUTER || IS_FF2_GAME) {
+		const ffState = {
+			serverUrl: localStorage.getItem("cc_server") || DEFAULT_SERVER,
+			role: null,
+			roomCode: null,
+			wsConnected: false,
+			peerOnline: false,
+			pingMs: null,
+			minimized: false,
+		};
+
+		let ffWs = null;
+		let ffPingTimer = null;
+		let ffReconnectTimer = null;
+		let lastCursorSent = 0;
+		let remoteClickGuard = false;
+		let ffHud = null;
+
+		function ffToWs(httpUrl) {
+			const clean = String(httpUrl || DEFAULT_SERVER)
+				.trim()
+				.replace(/\/+$/, "");
+			if (clean.startsWith("https://")) return "wss://" + clean.slice(8);
+			if (clean.startsWith("http://")) return "ws://" + clean.slice(7);
+			return "wss://" + clean;
+		}
+
+		function ffGenCode() {
+			const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+			const b = new Uint8Array(6);
+			crypto.getRandomValues(b);
+			let out = "";
+			for (let i = 0; i < b.length; i++) out += chars[b[i] % chars.length];
+			return out;
+		}
+
+		function ffSend(obj) {
+			if (ffWs && ffWs.readyState === WebSocket.OPEN) {
+				ffWs.send(JSON.stringify(obj));
+			}
+		}
+
+		function broadcastToFrames(msg) {
+			try {
+				const iframes = document.querySelectorAll("iframe");
+				iframes.forEach((f) => {
+					try {
+						f.contentWindow?.postMessage({ __cc_ff2: true, ...msg }, "*");
+					} catch {}
+				});
+			} catch {}
+		}
+
+		// ---- Outer puzzle-games.com wrapper: clean theater view + Co-op HUD ----
+		if (IS_FF2_OUTER) {
+			function ffDisconnect() {
+				clearTimeout(ffReconnectTimer);
+				clearInterval(ffPingTimer);
+				if (ffWs) {
+					try {
+						ffWs.onclose = null;
+						ffWs.close();
+					} catch {}
+					ffWs = null;
+				}
+				ffState.role = null;
+				ffState.roomCode = null;
+				ffState.wsConnected = false;
+				ffState.peerOnline = false;
+				ffState.pingMs = null;
+				broadcastToFrames({ kind: "room-off" });
+				updateFfHud();
+			}
+
+			function ffConnect(role, rawCode) {
+				ffDisconnect();
+				const code = String(rawCode || "")
+					.trim()
+					.toUpperCase()
+					.replace(/[^A-Z0-9-]/g, "");
+				if (code.length < 3) return;
+				ffState.role = role;
+				ffState.roomCode = code;
+				updateFfHud();
+
+				const wsUrl = `${ffToWs(ffState.serverUrl)}/api/ws?room=FF2-${encodeURIComponent(code)}&role=${role}`;
+				ffWs = new WebSocket(wsUrl);
+				ffWs.onopen = () => {
+					ffState.wsConnected = true;
+					broadcastToFrames({ kind: "room-on", role, code });
+					updateFfHud();
+					ffPingTimer = setInterval(() => {
+						ffSend({ type: "ping", ts: performance.now() });
+					}, 3000);
+				};
+				ffWs.onmessage = (ev) => {
+					let msg;
+					try {
+						msg = JSON.parse(ev.data);
+					} catch {
+						return;
+					}
+					if (msg.type === "pong" && typeof msg.ts === "number") {
+						ffState.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
+						updateFfHud();
+					} else if (msg.type === "welcome") {
+						ffState.peerOnline = Boolean(msg.peerPresent);
+						updateFfHud();
+					} else if (msg.type === "peer-joined") {
+						ffState.peerOnline = true;
+						updateFfHud();
+					} else if (msg.type === "peer-left") {
+						ffState.peerOnline = false;
+						broadcastToFrames({ kind: "peer-left" });
+						updateFfHud();
+					} else if (msg.type === "cursor" || msg.type === "click") {
+						broadcastToFrames({ kind: msg.type, nx: msg.nx, ny: msg.ny, b: msg.b });
+					}
+				};
+				ffWs.onclose = () => {
+					ffState.wsConnected = false;
+					ffState.peerOnline = false;
+					clearInterval(ffPingTimer);
+					updateFfHud();
+					if (ffState.role && ffState.roomCode) {
+						const r = ffState.role;
+						const c = ffState.roomCode;
+						ffReconnectTimer = setTimeout(() => {
+							if (ffState.role === r && ffState.roomCode === c) ffConnect(r, c);
+						}, 2500);
+					}
+				};
+			}
+
+			// Receive local cursor/click reports from the inner Farm Frenzy 2 game iframe
+			window.addEventListener("message", (ev) => {
+				const d = ev.data;
+				if (!d || !d.__cc_ff2_up) return;
+				if (!ffState.role || !ffState.peerOnline) return;
+				if (d.kind === "cursor" || d.kind === "click") {
+					ffSend({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
+				}
+			});
+
+			function mountFfHud() {
+				if (ffHud || !document.body) return;
+				if (isNative) {
+					const st = document.createElement("style");
+					st.textContent = `
+						body { background: #0b0d14 !important; }
+						#zygomaticBar, header, footer, .navbar, .tags, .playAdFree, [id*="ad"] { opacity: 0.95; }
+					`;
+					document.head?.appendChild(st);
+				}
+
+				const host = document.createElement("div");
+				host.id = "crystal-coop-ff2-hud";
+				host.style.cssText =
+					"position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
+				const shadow = host.attachShadow({ mode: "open" });
+				shadow.innerHTML = `
+					<style>
+						* { box-sizing: border-box; }
+						.bar {
+							display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;
+							background:rgba(14,17,28,0.94);border:1px solid rgba(255,255,255,0.18);
+							box-shadow:0 8px 28px rgba(0,0,0,0.55);color:#f3f5fc;font-size:12px;
+							backdrop-filter:blur(8px);user-select:none;white-space:nowrap;
+						}
+						.gem { width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#22c55e,#eab308);cursor:pointer;flex-shrink:0; }
+						.title { font-weight:700;cursor:pointer; }
+						.sep { width:1px;height:18px;background:rgba(255,255,255,0.16); }
+						button {
+							appearance:none;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.08);
+							color:#f3f5fc;border-radius:999px;padding:4px 9px;font:inherit;font-weight:600;font-size:11.5px;cursor:pointer;
+						}
+						button:hover { background:rgba(255,255,255,0.17); }
+						button.primary { background:linear-gradient(135deg,#16a34a,#0284c7);border-color:transparent;color:#fff; }
+						button.danger { background:rgba(248,113,113,0.18);border-color:rgba(248,113,113,0.45);color:#fecaca; }
+						input {
+							width:82px;background:rgba(0,0,0,0.5);color:#fff;border:1px solid rgba(255,255,255,0.2);
+							border-radius:999px;padding:3px 9px;font:inherit;font-size:11.5px;font-weight:700;
+							letter-spacing:0.08em;text-transform:uppercase;outline:none;
+						}
+						.code {
+							font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:800;color:#86efac;
+							background:rgba(0,0,0,0.45);padding:3px 8px;border-radius:999px;border:1px solid rgba(74,222,128,0.45);
+						}
+						.dot { width:7px;height:7px;border-radius:50%;background:#94a3b8;display:inline-block; }
+						.dot.ok { background:#34d399; }
+						.dot.wait { background:#fbbf24; }
+						.status { color:#cbd5e1;font-size:11px;display:inline-flex;align-items:center;gap:5px; }
+						[hidden] { display:none !important; }
+					</style>
+					<div class="bar">
+						<span class="gem" id="minBtn" title="Collapse/Expand"></span>
+						<span class="title" id="brand">Farm Frenzy 2</span>
+						<span id="fullControls" style="display:flex;align-items:center;gap:6px;">
+							<button type="button" id="toFwBtn" title="Switch to Fireboy & Watergirl">🔥 F&amp;W</button>
+							<button type="button" id="fsBtn" title="Fullscreen (F11)">⛶</button>
+							<button type="button" id="reloadBtn" title="Reload">⟳</button>
+							<span class="sep"></span>
+							<span id="idleGroup" style="display:flex;align-items:center;gap:6px;">
+								<button type="button" id="hostBtn" class="primary">Host Co-op</button>
+								<input id="joinInput" placeholder="CODE" maxlength="16" />
+								<button type="button" id="joinBtn">Join</button>
+							</span>
+							<span id="activeGroup" hidden style="display:flex;align-items:center;gap:6px;">
+								<span class="code" id="codePill">------</span>
+								<button type="button" id="copyBtn" class="primary">Copy Code</button>
+								<span class="status"><span class="dot" id="dot"></span><span id="st">Connecting...</span></span>
+								<button type="button" id="leaveBtn" class="danger">Leave</button>
+							</span>
+						</span>
+					</div>
+				`;
+				document.body.appendChild(host);
+				const joinInput = shadow.getElementById("joinInput");
+				for (const ev of ["keydown", "keyup", "keypress"]) {
+					joinInput.addEventListener(ev, (e) => e.stopPropagation());
+				}
+				ffHud = {
+					brand: shadow.getElementById("brand"),
+					fullControls: shadow.getElementById("fullControls"),
+					idleGroup: shadow.getElementById("idleGroup"),
+					activeGroup: shadow.getElementById("activeGroup"),
+					codePill: shadow.getElementById("codePill"),
+					copyBtn: shadow.getElementById("copyBtn"),
+					dot: shadow.getElementById("dot"),
+					st: shadow.getElementById("st"),
+					joinInput,
+				};
+				const toggleMin = () => {
+					ffState.minimized = !ffState.minimized;
+					updateFfHud();
+				};
+				shadow.getElementById("minBtn").addEventListener("click", toggleMin);
+				ffHud.brand.addEventListener("click", toggleMin);
+				shadow.getElementById("toFwBtn").addEventListener("click", () => switchGame("fw"));
+				shadow.getElementById("fsBtn").addEventListener("click", toggleFullscreen);
+				shadow.getElementById("reloadBtn").addEventListener("click", () => location.reload());
+				shadow.getElementById("hostBtn").addEventListener("click", () => ffConnect("host", ffGenCode()));
+				const doJoin = () => {
+					if (joinInput.value.trim().length >= 3) ffConnect("guest", joinInput.value.trim());
+				};
+				shadow.getElementById("joinBtn").addEventListener("click", doJoin);
+				joinInput.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") {
+						e.preventDefault();
+						doJoin();
+					}
+				});
+				ffHud.copyBtn.addEventListener("click", async () => {
+					if (!ffState.roomCode) return;
+					try {
+						await navigator.clipboard.writeText(ffState.roomCode);
+						ffHud.copyBtn.textContent = "Copied!";
+					} catch {}
+					setTimeout(() => {
+						if (ffHud) ffHud.copyBtn.textContent = "Copy Code";
+					}, 1400);
+				});
+				shadow.getElementById("leaveBtn").addEventListener("click", ffDisconnect);
+				updateFfHud();
+
+				// Auto-scroll to the game box cleanly
+				setTimeout(() => {
+					document.querySelector(".embed-game")?.scrollIntoView({ behavior: "instant", block: "center" });
+				}, 600);
+			}
+
+			function updateFfHud() {
+				if (!ffHud) return;
+				const active = Boolean(ffState.role);
+				if (ffState.minimized) {
+					ffHud.fullControls.hidden = true;
+					ffHud.brand.textContent = active ? `FF2 · ${ffState.roomCode}` : "FF2 Co-op";
+					return;
+				}
+				ffHud.fullControls.hidden = false;
+				ffHud.brand.textContent = "Farm Frenzy 2";
+				ffHud.idleGroup.hidden = active;
+				ffHud.activeGroup.hidden = !active;
+				if (active) {
+					ffHud.codePill.textContent = ffState.roomCode;
+					if (ffState.peerOnline) {
+						ffHud.dot.className = "dot ok";
+						ffHud.st.textContent = ffState.pingMs
+							? `Co-op · ${ffState.pingMs}ms`
+							: "Co-op Synced";
+					} else if (ffState.wsConnected) {
+						ffHud.dot.className = "dot wait";
+						ffHud.st.textContent =
+							ffState.role === "host" ? "Waiting for friend..." : "Waiting for host...";
+					} else {
+						ffHud.dot.className = "dot";
+						ffHud.st.textContent = "Connecting...";
+					}
+				}
+			}
+
+			if (document.readyState === "loading") {
+				document.addEventListener("DOMContentLoaded", mountFfHud, { once: true });
+			} else {
+				mountFfHud();
+			}
+			return;
+		}
+
+		// ---- Inner Farm Frenzy 2 iframe: live friend cursor + click forwarding ----
+		let friendCursor = null;
+		function ensureFriendCursor() {
+			if (friendCursor || !document.body) return friendCursor;
+			const el = document.createElement("div");
+			el.style.cssText =
+				"position:fixed;top:0;left:0;width:24px;height:24px;pointer-events:none;z-index:2147483647;display:none;transform:translate(-2px,-2px);";
+			el.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 3L19 11L12 13L9 20L4 3Z" fill="#38bdf8" stroke="#0c0e16" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:18px;top:14px;background:#0c0e16;color:#7dd3fc;border:1px solid #38bdf8;border-radius:999px;padding:1px 6px;font:700 10px system-ui,sans-serif;white-space:nowrap;">Friend</span>`;
+			document.body.appendChild(el);
+			friendCursor = el;
+			return el;
+		}
+
+		function spawnRipple(x, y) {
+			const r = document.createElement("div");
+			r.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;border:2px solid #38bdf8;pointer-events:none;z-index:2147483646;transition:transform 0.28s ease-out,opacity 0.28s ease-out;transform:scale(0.4);opacity:1;`;
+			document.body.appendChild(r);
+			requestAnimationFrame(() => {
+				r.style.transform = "scale(1.6)";
+				r.style.opacity = "0";
+			});
+			setTimeout(() => r.remove(), 320);
+		}
+
+		function getGameCanvas() {
+			return document.querySelector("canvas");
+		}
+
+		window.addEventListener("pointermove", (e) => {
+			if (remoteClickGuard) return;
+			const now = performance.now();
+			if (now - lastCursorSent < 45) return;
+			const c = getGameCanvas();
+			if (!c) return;
+			const rect = c.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const nx = (e.clientX - rect.left) / rect.width;
+			const ny = (e.clientY - rect.top) / rect.height;
+			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+			lastCursorSent = now;
+			try {
+				window.top.postMessage(
+					{ __cc_ff2_up: true, kind: "cursor", nx: Math.round(nx * 1000) / 1000, ny: Math.round(ny * 1000) / 1000 },
+					"*",
+				);
+			} catch {}
+		}, true);
+
+		window.addEventListener("pointerdown", (e) => {
+			if (remoteClickGuard || !e.isTrusted) return;
+			const c = getGameCanvas();
+			if (!c) return;
+			const rect = c.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const nx = (e.clientX - rect.left) / rect.width;
+			const ny = (e.clientY - rect.top) / rect.height;
+			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+			try {
+				window.top.postMessage(
+					{ __cc_ff2_up: true, kind: "click", nx: Math.round(nx * 1000) / 1000, ny: Math.round(ny * 1000) / 1000, b: e.button },
+					"*",
+				);
+			} catch {}
+		}, true);
+
+		window.addEventListener("message", (ev) => {
+			const d = ev.data;
+			if (!d || !d.__cc_ff2) return;
+			if (d.kind === "peer-left" || d.kind === "room-off") {
+				if (friendCursor) friendCursor.style.display = "none";
+				return;
+			}
+			const c = getGameCanvas();
+			if (!c) return;
+			const rect = c.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const x = rect.left + d.nx * rect.width;
+			const y = rect.top + d.ny * rect.height;
+
+			const cur = ensureFriendCursor();
+			if (cur) {
+				cur.style.display = "block";
+				cur.style.left = `${x}px`;
+				cur.style.top = `${y}px`;
+			}
+
+			if (d.kind === "click") {
+				spawnRipple(x, y);
+				remoteClickGuard = true;
+				try {
+					const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: d.b || 0, buttons: 1 };
+					c.dispatchEvent(new PointerEvent("pointerdown", { ...opts, pointerId: 2, pointerType: "mouse" }));
+					c.dispatchEvent(new MouseEvent("mousedown", opts));
+					c.dispatchEvent(new PointerEvent("pointerup", { ...opts, buttons: 0, pointerId: 2, pointerType: "mouse" }));
+					c.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
+					c.dispatchEvent(new MouseEvent("click", { ...opts, buttons: 0 }));
+				} finally {
+					remoteClickGuard = false;
+				}
+			}
+		});
+		return;
+	}
+
+	// =========================================================================
+	// MODE B: FIREBOY & WATERGIRL CRYSTAL TEMPLE — REAL BOX2D STATE SYNC
+	// =========================================================================
 
 	const state = {
 		serverUrl: localStorage.getItem("cc_server") || DEFAULT_SERVER,
@@ -22,7 +485,6 @@
 		minimized: false,
 	};
 
-	// Live engine references discovered via REA runtime hooks
 	let NS = null;
 	let liveGame = null;
 	let liveLevel = null;
@@ -30,14 +492,12 @@
 	let applyingRemoteCmd = false;
 	let pendingStartLevel = null;
 
-	// Network state
 	let ws = null;
 	let pingTimer = null;
 	let reconnectTimer = null;
 	let lastWorldSentAt = 0;
 	let lastMeSentAt = 0;
 
-	// Input buffers: p1 = Fireboy, p2 = Watergirl
 	const p1Input = { l: 0, r: 0, u: 0 };
 	const p2Input = { l: 0, r: 0, u: 0 };
 	const heldRawKeys = new Set();
@@ -90,8 +550,6 @@
 			ws.send(JSON.stringify(obj));
 		}
 	}
-
-	// ---------- Engine Discovery & Hooks ----------
 
 	function findGameNS() {
 		for (const k of Object.keys(window)) {
@@ -270,6 +728,7 @@
 	}
 
 	function forceRetry() {
+		discoverLiveGame();
 		if (!liveGame || !liveGame.cur_lev) return;
 		forceStartLevel(liveGame.cur_lev);
 	}
@@ -357,7 +816,6 @@
 		const GP = ns.Game.prototype;
 		const LP = ns.level.prototype;
 
-		// Capture liveGame instance from any menu/lifecycle callback
 		for (const fnName of [
 			"bound__GameReady",
 			"bound__CreateIntroMenu",
@@ -381,7 +839,6 @@
 			}
 		}
 
-		// Hook StartGame
 		if (typeof GP.bound__StartGame === "function") {
 			const origStart = GP.bound__StartGame;
 			GP.bound__StartGame = function (levelNum, ...rest) {
@@ -395,7 +852,6 @@
 			};
 		}
 
-		// Hook RetryGame
 		if (typeof GP.bound__RetryGame === "function") {
 			const origRetry = GP.bound__RetryGame;
 			GP.bound__RetryGame = function (...args) {
@@ -408,7 +864,6 @@
 			};
 		}
 
-		// Hook EndGame (back to level select map)
 		if (typeof GP.bound__EndGame === "function") {
 			const origEnd = GP.bound__EndGame;
 			GP.bound__EndGame = function (...args) {
@@ -422,7 +877,6 @@
 			};
 		}
 
-		// Hook GameOver
 		if (typeof GP.bound__GameOver === "function") {
 			const origOver = GP.bound__GameOver;
 			GP.bound__GameOver = function (...args) {
@@ -435,7 +889,6 @@
 			};
 		}
 
-		// Hook keyPressed / keyReleased for true player isolation + auto-remap
 		if (typeof GP.bound__keyPressed === "function") {
 			const origKP = GP.bound__keyPressed;
 			GP.bound__keyPressed = function (ev) {
@@ -462,13 +915,11 @@
 			};
 		}
 
-		// Hook level.Update — runs every 60fps Box2D frame!
 		if (typeof LP.bound__Update === "function") {
 			const origUpdate = LP.bound__Update;
 			LP.bound__Update = function (ev) {
 				liveLevel = this;
 
-				// Inject synchronized P1 & P2 inputs before DeterminePressings + Box2D step
 				if (state.role) {
 					this.l_isPressed = !!p1Input.l;
 					this.r_isPressed = !!p1Input.r;
@@ -480,7 +931,6 @@
 
 				const result = origUpdate.call(this, ev);
 
-				// Broadcast state snapshots
 				if (state.role && state.peerOnline && !this.pause && this.pers1 && this.pers2) {
 					const now = performance.now();
 					if (state.role === "host" && now - lastWorldSentAt >= 65) {
@@ -530,10 +980,9 @@
 
 		discoverLiveGame();
 		updateHud();
-		console.log("[Crystal Co-op v2] Real Box2D multiplayer hooks installed!", { hasGame: Boolean(liveGame) });
+		console.log("[Crystal Co-op v2.2] Real Box2D multiplayer hooks installed!", { hasGame: Boolean(liveGame) });
 	}
 
-	// Poll rapidly until fireboyandwatergirlcrystal.js registers its namespace
 	const hookPoll = setInterval(() => {
 		const ns = findGameNS();
 		if (ns) {
@@ -542,7 +991,6 @@
 		}
 	}, 50);
 
-	// Also listen on DOM keydown/keyup so movement works even before clicking canvas
 	window.addEventListener("keydown", (e) => {
 		if (!state.role || !liveLevel) return;
 		const first = e.composedPath ? e.composedPath()[0] : e.target;
@@ -559,7 +1007,6 @@
 		recomputeLocalInput();
 	});
 
-	// Release stuck local keys if tab loses focus
 	window.addEventListener("blur", () => {
 		if (!state.role) return;
 		heldRawKeys.clear();
@@ -684,7 +1131,6 @@
 				return;
 			}
 
-			// Guest's authoritative report of Guest's own character -> Host reconciles gently
 			if (msg.type === "me" && state.role === "host" && liveLevel && Array.isArray(msg.v)) {
 				const target = msg.p === 1 ? p1Input : p2Input;
 				target.l = msg.l ? 1 : 0;
@@ -695,7 +1141,6 @@
 				return;
 			}
 
-			// Host's world snapshot -> Guest reconciles Host's character + boxes/platforms + big portal jumps
 			if (msg.type === "world" && state.role === "guest") {
 				if (
 					msg.lvl > 0 &&
@@ -710,10 +1155,8 @@
 				const myNum = myPlayerNum();
 				if (Array.isArray(msg.p1)) {
 					if (myNum === 1) {
-						// My own char: only snap on big desync (e.g. portal teleport)
 						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 1.35, 1.35, 1.0);
 					} else {
-						// Host's char: smooth responsive sync
 						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.85, 0.1, 0.5);
 					}
 				}
@@ -742,7 +1185,6 @@
 			clearInterval(pingTimer);
 			pingTimer = null;
 			updateHud();
-			// Auto-reconnect if still in a room
 			if (state.role && state.roomCode) {
 				const r = state.role;
 				const c = state.roomCode;
@@ -762,30 +1204,31 @@
 		}
 	}
 
-	// ---------- Native App Layout & Crisp HD Resolution ----------
+	// ---------- Pixel-Perfect 100vw x 100vh Full-Viewport Canvas Alignment ----------
 
-	function applyNativeLayout() {
-		if (!window.__CRYSTAL_COOP_NATIVE__) return;
+	function applyNativeFullViewport() {
+		if (!isNative) return;
+		// CRITICAL: asc renders <canvas> at window.innerWidth x window.innerHeight and maps mouse clicks
+		// against (0,0)-(innerWidth,innerHeight). Keeping #inner at exact inset:0 / 100vw x 100vh ensures
+		// 1:1 HiDPI crisp resolution AND 100% accurate Play/Menu/Level clicks at EVERY window size!
 		const style = document.createElement("style");
-		style.id = "crystal-coop-native-layout";
+		style.id = "crystal-coop-fullvp";
 		style.textContent = `
 			html, body {
 				margin: 0 !important;
 				padding: 0 !important;
 				width: 100vw !important;
 				height: 100vh !important;
-				background: #0b0d14 !important;
+				background: #000 !important;
 				overflow: hidden !important;
 			}
 			#inner {
 				position: fixed !important;
-				top: 48px !important;
-				left: 50% !important;
-				transform: translateX(-50%) !important;
+				inset: 0 !important;
+				width: 100vw !important;
+				height: 100vh !important;
 				margin: 0 !important;
-				width: min(100vw, calc((100vh - 48px) * 4 / 3)) !important;
-				height: min(calc(100vh - 48px), calc(100vw * 3 / 4)) !important;
-				box-shadow: 0 0 40px rgba(0, 0, 0, 0.78) !important;
+				box-shadow: none !important;
 				background: #000 !important;
 			}
 			#stage0 {
@@ -797,15 +1240,14 @@
 			#inner canvas {
 				width: 100% !important;
 				height: 100% !important;
-				max-width: 100% !important;
-				max-height: 100% !important;
+				max-width: 100vw !important;
+				max-height: 100vh !important;
 			}
 		`;
 		(document.head || document.documentElement).appendChild(style);
 
-		// Keep canvas backing buffer sharp whenever window resizes or enters fullscreen
 		let resizeTimer = null;
-		const triggerSharpResize = () => {
+		const refreshQuality = () => {
 			clearTimeout(resizeTimer);
 			resizeTimer = setTimeout(() => {
 				try {
@@ -820,42 +1262,11 @@
 							st.quality = "best";
 						} catch {}
 					}
-					window.dispatchEvent(new Event("resize"));
 				} catch {}
-			}, 120);
+			}, 150);
 		};
-
-		window.addEventListener("resize", triggerSharpResize);
-		const waitInner = setInterval(() => {
-			const inner = document.getElementById("inner");
-			if (inner) {
-				clearInterval(waitInner);
-				if (typeof ResizeObserver !== "undefined") {
-					new ResizeObserver(triggerSharpResize).observe(inner);
-				}
-				triggerSharpResize();
-			}
-		}, 150);
-
-		// F11 toggles native fullscreen
-		window.addEventListener("keydown", (e) => {
-			if (e.key === "F11") {
-				e.preventDefault();
-				toggleFullscreen();
-			}
-		});
-	}
-
-	function toggleFullscreen() {
-		if (window.ipc && typeof window.ipc.postMessage === "function") {
-			window.ipc.postMessage("toggle-fullscreen");
-			return;
-		}
-		if (document.fullscreenElement) {
-			document.exitFullscreen().catch(() => {});
-		} else {
-			document.documentElement.requestFullscreen().catch(() => {});
-		}
+		window.addEventListener("resize", refreshQuality);
+		setTimeout(refreshQuality, 1200);
 	}
 
 	function togglePause() {
@@ -866,20 +1277,18 @@
 		blurHud();
 	}
 
-	// ---------- Sleek Floating / Docked In-Game HUD (Shadow DOM — zero CSS collision!) ----------
+	// ---------- Compact Collapsible Floating Pill Bar (Never Shifts Canvas Coords!) ----------
 
 	let hudRefs = null;
 
 	function mountHud() {
 		if (hudRefs || !document.body) return;
-		const isNative = Boolean(window.__CRYSTAL_COOP_NATIVE__);
-		if (isNative) applyNativeLayout();
+		applyNativeFullViewport();
 
 		const host = document.createElement("div");
 		host.id = "crystal-coop-hud-root";
-		host.style.cssText = isNative
-			? "position:fixed;top:0;left:0;right:0;height:48px;z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;"
-			: "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
+		host.style.cssText =
+			"position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
 		const shadow = host.attachShadow({ mode: "open" });
 
 		shadow.innerHTML = `
@@ -888,23 +1297,17 @@
 				.bar {
 					display: flex;
 					align-items: center;
-					justify-content: ${isNative ? "space-between" : "center"};
-					gap: 8px;
-					height: ${isNative ? "48px" : "auto"};
-					padding: ${isNative ? "0 12px" : "5px 10px"};
-					border-radius: ${isNative ? "0" : "999px"};
-					background: ${isNative ? "#121624" : "rgba(14, 17, 28, 0.92)"};
-					border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-					${isNative ? "" : "border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); backdrop-filter: blur(8px);"}
+					gap: 6px;
+					padding: 4px 10px;
+					border-radius: 999px;
+					background: rgba(14, 17, 28, 0.92);
+					border: 1px solid rgba(255, 255, 255, 0.16);
+					box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
 					color: #f3f5fc;
 					font-size: 12px;
+					backdrop-filter: blur(8px);
 					user-select: none;
 					white-space: nowrap;
-				}
-				.side {
-					display: flex;
-					align-items: center;
-					gap: 6px;
 				}
 				.gem {
 					width: 16px;
@@ -914,21 +1317,21 @@
 					cursor: pointer;
 					flex-shrink: 0;
 				}
-				.title { font-weight: 700; letter-spacing: -0.01em; cursor: pointer; margin-right: 4px; }
-				.sep { width: 1px; height: 20px; background: rgba(255,255,255,0.14); margin: 0 2px; }
+				.title { font-weight: 700; letter-spacing: -0.01em; cursor: pointer; }
+				.sep { width: 1px; height: 18px; background: rgba(255,255,255,0.16); margin: 0 1px; }
 				button {
 					appearance: none;
 					border: 1px solid rgba(255,255,255,0.16);
 					background: rgba(255,255,255,0.08);
 					color: #f3f5fc;
-					border-radius: 8px;
-					padding: 5px 10px;
+					border-radius: 999px;
+					padding: 4px 9px;
 					font: inherit;
 					font-weight: 600;
 					font-size: 11.5px;
 					cursor: pointer;
 				}
-				button:hover { background: rgba(255,255,255,0.16); }
+				button:hover { background: rgba(255,255,255,0.17); }
 				button.primary {
 					background: linear-gradient(135deg, #ea580c, #0284c7);
 					border-color: transparent;
@@ -950,12 +1353,12 @@
 					color: #a5e6ff;
 				}
 				input {
-					width: 90px;
-					background: rgba(0,0,0,0.45);
+					width: 82px;
+					background: rgba(0,0,0,0.5);
 					color: #fff;
 					border: 1px solid rgba(255,255,255,0.2);
-					border-radius: 8px;
-					padding: 5px 9px;
+					border-radius: 999px;
+					padding: 3px 9px;
 					font: inherit;
 					font-size: 11.5px;
 					font-weight: 700;
@@ -969,8 +1372,8 @@
 					font-weight: 800;
 					color: #7dd3fc;
 					background: rgba(0,0,0,0.45);
-					padding: 4px 9px;
-					border-radius: 8px;
+					padding: 3px 8px;
+					border-radius: 999px;
 					border: 1px solid rgba(56,189,248,0.4);
 					letter-spacing: 0.08em;
 				}
@@ -987,18 +1390,18 @@
 				[hidden] { display: none !important; }
 			</style>
 			<div class="bar" id="bar">
-				<div class="side">
-					<span class="gem" id="toggleMin" title="Crystal Co-op"></span>
-					<span class="title" id="brandText">Crystal Co-op</span>
-					<span class="sep"></span>
+				<span class="gem" id="toggleMin" title="Click to collapse/expand bar"></span>
+				<span class="title" id="brandText">Co-op</span>
+
+				<span id="fullControls" style="display:flex;align-items:center;gap:6px;">
 					<button type="button" id="backMapBtn" title="Back to level select map">← Map</button>
 					<button type="button" id="retryBtn" title="Restart current level">↻ Retry</button>
-					<button type="button" id="pauseBtn" title="Pause or resume">⏸ Pause</button>
-					<button type="button" id="fsBtn" title="Toggle Fullscreen (F11)">⛶ Full</button>
-					<button type="button" id="reloadBtn" title="Reload game if stuck">⟳</button>
-				</div>
+					<button type="button" id="pauseBtn" title="Pause / Resume">⏸</button>
+					<button type="button" id="fsBtn" title="Fullscreen (F11)">⛶</button>
+					<button type="button" id="reloadBtn" title="Reload game">⟳</button>
+					<button type="button" id="toFf2Btn" title="Switch to Farm Frenzy 2 Co-op">🐄 FF2</button>
+					<span class="sep"></span>
 
-				<div class="side">
 					<!-- Idle controls -->
 					<span id="idleGroup" style="display:flex;align-items:center;gap:6px;">
 						<button type="button" id="hostBtn" class="primary">Host Room</button>
@@ -1018,13 +1421,12 @@
 						</span>
 						<button type="button" id="leaveBtn" class="danger">Leave</button>
 					</span>
-				</div>
+				</span>
 			</div>
 		`;
 
 		document.body.appendChild(host);
 
-		// Prevent typing in the room code box from triggering Flash game hotkeys
 		const joinInput = shadow.getElementById("joinInput");
 		for (const evName of ["keydown", "keyup", "keypress"]) {
 			joinInput.addEventListener(evName, (e) => e.stopPropagation());
@@ -1034,11 +1436,13 @@
 			host,
 			toggleMin: shadow.getElementById("toggleMin"),
 			brandText: shadow.getElementById("brandText"),
+			fullControls: shadow.getElementById("fullControls"),
 			backMapBtn: shadow.getElementById("backMapBtn"),
 			retryBtn: shadow.getElementById("retryBtn"),
 			pauseBtn: shadow.getElementById("pauseBtn"),
 			fsBtn: shadow.getElementById("fsBtn"),
 			reloadBtn: shadow.getElementById("reloadBtn"),
+			toFf2Btn: shadow.getElementById("toFf2Btn"),
 			idleGroup: shadow.getElementById("idleGroup"),
 			activeGroup: shadow.getElementById("activeGroup"),
 			hostBtn: shadow.getElementById("hostBtn"),
@@ -1054,7 +1458,6 @@
 		};
 
 		const toggleCollapse = () => {
-			if (isNative) return; // Keep docked toolbar always accessible in native app
 			state.minimized = !state.minimized;
 			updateHud();
 		};
@@ -1088,9 +1491,8 @@
 			toggleFullscreen();
 			blurHud();
 		});
-		hudRefs.reloadBtn.addEventListener("click", () => {
-			location.reload();
-		});
+		hudRefs.reloadBtn.addEventListener("click", () => location.reload());
+		hudRefs.toFf2Btn.addEventListener("click", () => switchGame("ff2"));
 
 		hudRefs.hostBtn.addEventListener("click", () => {
 			connectRoom("host", genRoomCode());
@@ -1112,13 +1514,10 @@
 			}
 		});
 
-		hudRefs.copyBtn.textContent = window.__CRYSTAL_COOP_NATIVE__
-			? "Copy Code"
-			: "Copy Link";
+		hudRefs.copyBtn.textContent = isNative ? "Copy Code" : "Copy Link";
 
 		hudRefs.copyBtn.addEventListener("click", async () => {
 			if (!state.roomCode) return;
-			const isNative = Boolean(window.__CRYSTAL_COOP_NATIVE__);
 			const text = isNative
 				? state.roomCode
 				: `${FRIV_GAME_URL}?coop=${state.roomCode}`;
@@ -1160,7 +1559,6 @@
 
 		updateHud();
 
-		// Auto-join if URL has ?coop=ROOMCODE (reads top window since game.html & index-x.html are same origin!)
 		let autoRoom = null;
 		try {
 			autoRoom = new URLSearchParams(window.top.location.search).get("coop");
@@ -1187,20 +1585,19 @@
 		const active = Boolean(state.role);
 
 		if (state.minimized) {
-			hudRefs.idleGroup.hidden = true;
-			hudRefs.activeGroup.hidden = true;
+			hudRefs.fullControls.hidden = true;
 			hudRefs.brandText.textContent = active
 				? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs}ms` : ""}`
 				: "Co-op";
 			return;
 		}
 
-		hudRefs.brandText.textContent = "Crystal Co-op";
+		hudRefs.fullControls.hidden = false;
+		hudRefs.brandText.textContent = "Co-op";
 		hudRefs.idleGroup.hidden = active;
 		hudRefs.activeGroup.hidden = !active;
 		if (hudRefs.pauseBtn) {
-			hudRefs.pauseBtn.textContent =
-				liveLevel && liveLevel.pause ? "▶ Resume" : "⏸ Pause";
+			hudRefs.pauseBtn.textContent = liveLevel && liveLevel.pause ? "▶" : "⏸";
 		}
 
 		if (active) {
@@ -1241,12 +1638,12 @@
 		mountHud();
 	}
 
-	// Debug handle for automated testing & inspection
 	window.__CRYSTAL_COOP__ = {
 		state,
 		connectRoom,
 		disconnectRoom,
 		forceStartLevel,
+		forceReturnMenu,
 		discoverLiveGame,
 		getHooked: () => hooked,
 		hasGame: () => Boolean(discoverLiveGame()),

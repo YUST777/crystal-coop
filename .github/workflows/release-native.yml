@@ -88,12 +88,12 @@ jobs:
           TAG="${GITHUB_REF_NAME:-v2.1.1}"
           ls -lh
           cat << 'NOTES' > release-notes.md
-          Tiny standalone native apps (~570 KB Windows `.exe` / ~1.5 MB Linux `.AppImage`) with real Box2D state-sync multiplayer — no Electron, no browser extension, no screen-sharing!
+          Tiny standalone native apps (~580 KB Windows `.exe` / ~1.5 MB Linux `.AppImage`) with **TWO** co-op games built in — no Electron, no browser extension, no screen-sharing!
 
-          ### What's new in v2.1.1
-          - Docked 48px top bar (never covers the game!) with **← Map**, **↻ Retry**, **⏸ Pause**, **⛶ Fullscreen (F11)**, and **⟳ Reload** buttons
-          - Crisp HD responsive 4:3 scaling that automatically resizes cleanly without clipping or getting stuck
-          - Real Box2D state-sync multiplayer over Cloudflare (`~3 KB/s`)
+          ### What's new in v2.2.0
+          - **Fixed Play / Menu / Level clicks & crisp HiDPI scaling** (exact 1:1 viewport alignment so every button clicks accurately at any window size or fullscreen)
+          - **Added Farm Frenzy 2 Co-op** (`🐄 FF2` button in the top bar) with live dual-cursor tracking and real-time click co-op over Cloudflare
+          - **Collapsible top bar** with **← Map**, **↻ Retry**, **⏸ Pause**, **⛶ Fullscreen (`F11`)**, **⟳ Reload**, Game Switcher (`🔥 F&W` ↔ `🐄 FF2`), and **Host / Join** room controls
           NOTES
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
             gh release upload "$TAG" Crystal-Coop-*-win-x64.exe Crystal-Coop-*-x86_64.AppImage --clobber --repo ${{ github.repository }}
