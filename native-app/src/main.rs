@@ -3,14 +3,18 @@
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
-    window::WindowBuilder,
+    event_loop::{ControlFlow, EventLoopBuilder},
+    window::{Fullscreen, WindowBuilder},
 };
 use wry::WebViewBuilder;
 
 const GAME_URL: &str =
     "https://www.friv.com/z/games/fireboyandwatergirlcrystal/index-x.html";
 const COOP_MOD_JS: &str = include_str!("../../extension/coop-mod.js");
+
+enum UserEvent {
+    ToggleFullscreen,
+}
 
 fn main() -> wry::Result<()> {
     let mut url = GAME_URL.to_string();
@@ -28,11 +32,14 @@ fn main() -> wry::Result<()> {
 
     let init_script = format!("window.__CRYSTAL_COOP_NATIVE__ = true;\n{COOP_MOD_JS}");
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
     let window = WindowBuilder::new()
         .with_title("Crystal Co-op — Fireboy & Watergirl")
-        .with_inner_size(LogicalSize::new(1120.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(800.0, 600.0))
+        .with_inner_size(LogicalSize::new(1280.0, 900.0))
+        .with_min_inner_size(LogicalSize::new(800.0, 648.0))
+        .with_resizable(true)
         .build(&event_loop)
         .expect("failed to create window");
 
@@ -40,6 +47,11 @@ fn main() -> wry::Result<()> {
         .with_url(&url)
         .with_initialization_script(&init_script)
         .with_autoplay(true)
+        .with_ipc_handler(move |req| {
+            if req.body() == "toggle-fullscreen" {
+                let _ = proxy.send_event(UserEvent::ToggleFullscreen);
+            }
+        })
         .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny);
 
     #[cfg(any(
@@ -65,12 +77,21 @@ fn main() -> wry::Result<()> {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::UserEvent(UserEvent::ToggleFullscreen) => {
+                if window.fullscreen().is_some() {
+                    window.set_fullscreen(None);
+                } else {
+                    window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
         }
     });
 }

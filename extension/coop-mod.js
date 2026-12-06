@@ -275,10 +275,20 @@
 	}
 
 	function forceReturnMenu() {
+		discoverLiveGame();
 		if (!liveGame) return;
+		if (!liveGame.AdvSound && typeof liveGame.GameReady === "function") {
+			try {
+				liveGame.GameReady();
+			} catch {}
+		}
+		if (!liveGame.AdvSound) return;
 		applyingRemoteCmd = true;
 		resetInputs();
 		try {
+			if (!liveGame.MusicChannel) {
+				liveGame.MusicChannel = { stop() {} };
+			}
 			safeRemoveChild(liveGame, liveGame.GameOverBoard);
 			safeRemoveChild(liveGame, liveGame.RecuentBoard);
 			safeRemoveChild(liveGame, liveGame.m_introMenu);
@@ -752,16 +762,124 @@
 		}
 	}
 
-	// ---------- Sleek Floating In-Game HUD (Shadow DOM — zero CSS collision!) ----------
+	// ---------- Native App Layout & Crisp HD Resolution ----------
+
+	function applyNativeLayout() {
+		if (!window.__CRYSTAL_COOP_NATIVE__) return;
+		const style = document.createElement("style");
+		style.id = "crystal-coop-native-layout";
+		style.textContent = `
+			html, body {
+				margin: 0 !important;
+				padding: 0 !important;
+				width: 100vw !important;
+				height: 100vh !important;
+				background: #0b0d14 !important;
+				overflow: hidden !important;
+			}
+			#inner {
+				position: fixed !important;
+				top: 48px !important;
+				left: 50% !important;
+				transform: translateX(-50%) !important;
+				margin: 0 !important;
+				width: min(100vw, calc((100vh - 48px) * 4 / 3)) !important;
+				height: min(calc(100vh - 48px), calc(100vw * 3 / 4)) !important;
+				box-shadow: 0 0 40px rgba(0, 0, 0, 0.78) !important;
+				background: #000 !important;
+			}
+			#stage0 {
+				position: absolute !important;
+				inset: 0 !important;
+				width: 100% !important;
+				height: 100% !important;
+			}
+			#inner canvas {
+				width: 100% !important;
+				height: 100% !important;
+				max-width: 100% !important;
+				max-height: 100% !important;
+			}
+		`;
+		(document.head || document.documentElement).appendChild(style);
+
+		// Keep canvas backing buffer sharp whenever window resizes or enters fullscreen
+		let resizeTimer = null;
+		const triggerSharpResize = () => {
+			clearTimeout(resizeTimer);
+			resizeTimer = setTimeout(() => {
+				try {
+					const spinner = document.getElementById("spinner");
+					if (spinner && document.getElementById("stage0")) {
+						spinner.style.display = "none";
+					}
+					const objs = window.flash?.display?.Stage?.sTimelineObjects;
+					const st = Array.isArray(objs) ? objs.find(Boolean)?.stage : null;
+					if (st) {
+						try {
+							st.quality = "best";
+						} catch {}
+					}
+					window.dispatchEvent(new Event("resize"));
+				} catch {}
+			}, 120);
+		};
+
+		window.addEventListener("resize", triggerSharpResize);
+		const waitInner = setInterval(() => {
+			const inner = document.getElementById("inner");
+			if (inner) {
+				clearInterval(waitInner);
+				if (typeof ResizeObserver !== "undefined") {
+					new ResizeObserver(triggerSharpResize).observe(inner);
+				}
+				triggerSharpResize();
+			}
+		}, 150);
+
+		// F11 toggles native fullscreen
+		window.addEventListener("keydown", (e) => {
+			if (e.key === "F11") {
+				e.preventDefault();
+				toggleFullscreen();
+			}
+		});
+	}
+
+	function toggleFullscreen() {
+		if (window.ipc && typeof window.ipc.postMessage === "function") {
+			window.ipc.postMessage("toggle-fullscreen");
+			return;
+		}
+		if (document.fullscreenElement) {
+			document.exitFullscreen().catch(() => {});
+		} else {
+			document.documentElement.requestFullscreen().catch(() => {});
+		}
+	}
+
+	function togglePause() {
+		discoverLiveGame();
+		if (!liveLevel) return;
+		liveLevel.pause = !liveLevel.pause;
+		updateHud();
+		blurHud();
+	}
+
+	// ---------- Sleek Floating / Docked In-Game HUD (Shadow DOM — zero CSS collision!) ----------
 
 	let hudRefs = null;
 
 	function mountHud() {
 		if (hudRefs || !document.body) return;
+		const isNative = Boolean(window.__CRYSTAL_COOP_NATIVE__);
+		if (isNative) applyNativeLayout();
+
 		const host = document.createElement("div");
 		host.id = "crystal-coop-hud-root";
-		host.style.cssText =
-			"position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
+		host.style.cssText = isNative
+			? "position:fixed;top:0;left:0;right:0;height:48px;z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;"
+			: "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
 		const shadow = host.attachShadow({ mode: "open" });
 
 		shadow.innerHTML = `
@@ -770,17 +888,23 @@
 				.bar {
 					display: flex;
 					align-items: center;
-					gap: 7px;
-					padding: 5px 10px;
-					border-radius: 999px;
-					background: rgba(14, 17, 28, 0.92);
-					border: 1px solid rgba(255, 255, 255, 0.16);
-					box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+					justify-content: ${isNative ? "space-between" : "center"};
+					gap: 8px;
+					height: ${isNative ? "48px" : "auto"};
+					padding: ${isNative ? "0 12px" : "5px 10px"};
+					border-radius: ${isNative ? "0" : "999px"};
+					background: ${isNative ? "#121624" : "rgba(14, 17, 28, 0.92)"};
+					border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+					${isNative ? "" : "border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); backdrop-filter: blur(8px);"}
 					color: #f3f5fc;
 					font-size: 12px;
-					backdrop-filter: blur(8px);
 					user-select: none;
 					white-space: nowrap;
+				}
+				.side {
+					display: flex;
+					align-items: center;
+					gap: 6px;
 				}
 				.gem {
 					width: 16px;
@@ -790,14 +914,15 @@
 					cursor: pointer;
 					flex-shrink: 0;
 				}
-				.title { font-weight: 700; letter-spacing: -0.01em; cursor: pointer; }
+				.title { font-weight: 700; letter-spacing: -0.01em; cursor: pointer; margin-right: 4px; }
+				.sep { width: 1px; height: 20px; background: rgba(255,255,255,0.14); margin: 0 2px; }
 				button {
 					appearance: none;
 					border: 1px solid rgba(255,255,255,0.16);
 					background: rgba(255,255,255,0.08);
 					color: #f3f5fc;
-					border-radius: 999px;
-					padding: 4px 10px;
+					border-radius: 8px;
+					padding: 5px 10px;
 					font: inherit;
 					font-weight: 600;
 					font-size: 11.5px;
@@ -825,12 +950,12 @@
 					color: #a5e6ff;
 				}
 				input {
-					width: 86px;
+					width: 90px;
 					background: rgba(0,0,0,0.45);
 					color: #fff;
 					border: 1px solid rgba(255,255,255,0.2);
-					border-radius: 999px;
-					padding: 3px 9px;
+					border-radius: 8px;
+					padding: 5px 9px;
 					font: inherit;
 					font-size: 11.5px;
 					font-weight: 700;
@@ -843,9 +968,9 @@
 					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 					font-weight: 800;
 					color: #7dd3fc;
-					background: rgba(0,0,0,0.4);
-					padding: 3px 8px;
-					border-radius: 999px;
+					background: rgba(0,0,0,0.45);
+					padding: 4px 9px;
+					border-radius: 8px;
 					border: 1px solid rgba(56,189,248,0.4);
 					letter-spacing: 0.08em;
 				}
@@ -862,28 +987,38 @@
 				[hidden] { display: none !important; }
 			</style>
 			<div class="bar" id="bar">
-				<span class="gem" id="toggleMin" title="Click to collapse/expand Crystal Co-op bar"></span>
-				<span class="title" id="brandText">Co-op</span>
+				<div class="side">
+					<span class="gem" id="toggleMin" title="Crystal Co-op"></span>
+					<span class="title" id="brandText">Crystal Co-op</span>
+					<span class="sep"></span>
+					<button type="button" id="backMapBtn" title="Back to level select map">← Map</button>
+					<button type="button" id="retryBtn" title="Restart current level">↻ Retry</button>
+					<button type="button" id="pauseBtn" title="Pause or resume">⏸ Pause</button>
+					<button type="button" id="fsBtn" title="Toggle Fullscreen (F11)">⛶ Full</button>
+					<button type="button" id="reloadBtn" title="Reload game if stuck">⟳</button>
+				</div>
 
-				<!-- Idle controls -->
-				<span id="idleGroup" style="display:flex;align-items:center;gap:6px;">
-					<button type="button" id="hostBtn" class="primary">Host Room</button>
-					<input id="joinInput" placeholder="CODE" maxlength="16" />
-					<button type="button" id="joinBtn">Join</button>
-				</span>
-
-				<!-- Active room controls -->
-				<span id="activeGroup" hidden style="display:flex;align-items:center;gap:6px;">
-					<span class="code" id="codePill">------</span>
-					<button type="button" id="copyBtn" class="primary">Copy Link</button>
-					<button type="button" id="charBtn" class="fire" title="Swap character (Host only)">Fireboy</button>
-					<button type="button" id="remapBtn" title="Let both Arrows & WASD control your character">Any Keys</button>
-					<span class="status" id="statusWrap">
-						<span class="dot" id="statusDot"></span>
-						<span id="statusText">Connecting...</span>
+				<div class="side">
+					<!-- Idle controls -->
+					<span id="idleGroup" style="display:flex;align-items:center;gap:6px;">
+						<button type="button" id="hostBtn" class="primary">Host Room</button>
+						<input id="joinInput" placeholder="CODE" maxlength="16" />
+						<button type="button" id="joinBtn">Join</button>
 					</span>
-					<button type="button" id="leaveBtn" class="danger">Leave</button>
-				</span>
+
+					<!-- Active room controls -->
+					<span id="activeGroup" hidden style="display:flex;align-items:center;gap:6px;">
+						<span class="code" id="codePill">------</span>
+						<button type="button" id="copyBtn" class="primary">Copy Code</button>
+						<button type="button" id="charBtn" class="fire" title="Swap character (Host only)">Fireboy</button>
+						<button type="button" id="remapBtn" title="Let both Arrows & WASD control your character">Keys: Any</button>
+						<span class="status" id="statusWrap">
+							<span class="dot" id="statusDot"></span>
+							<span id="statusText">Connecting...</span>
+						</span>
+						<button type="button" id="leaveBtn" class="danger">Leave</button>
+					</span>
+				</div>
 			</div>
 		`;
 
@@ -899,6 +1034,11 @@
 			host,
 			toggleMin: shadow.getElementById("toggleMin"),
 			brandText: shadow.getElementById("brandText"),
+			backMapBtn: shadow.getElementById("backMapBtn"),
+			retryBtn: shadow.getElementById("retryBtn"),
+			pauseBtn: shadow.getElementById("pauseBtn"),
+			fsBtn: shadow.getElementById("fsBtn"),
+			reloadBtn: shadow.getElementById("reloadBtn"),
 			idleGroup: shadow.getElementById("idleGroup"),
 			activeGroup: shadow.getElementById("activeGroup"),
 			hostBtn: shadow.getElementById("hostBtn"),
@@ -914,11 +1054,43 @@
 		};
 
 		const toggleCollapse = () => {
+			if (isNative) return; // Keep docked toolbar always accessible in native app
 			state.minimized = !state.minimized;
 			updateHud();
 		};
 		hudRefs.toggleMin.addEventListener("click", toggleCollapse);
 		hudRefs.brandText.addEventListener("click", toggleCollapse);
+
+		hudRefs.backMapBtn.addEventListener("click", () => {
+			discoverLiveGame();
+			if (liveGame) {
+				forceReturnMenu();
+				if (state.role && state.peerOnline) {
+					sendNet({ type: "cmd", action: "menu" });
+				}
+			}
+			blurHud();
+		});
+
+		hudRefs.retryBtn.addEventListener("click", () => {
+			discoverLiveGame();
+			if (liveGame && liveGame.cur_lev > 0) {
+				forceRetry();
+				if (state.role && state.peerOnline) {
+					sendNet({ type: "cmd", action: "retry", level: +liveGame.cur_lev });
+				}
+			}
+			blurHud();
+		});
+
+		hudRefs.pauseBtn.addEventListener("click", togglePause);
+		hudRefs.fsBtn.addEventListener("click", () => {
+			toggleFullscreen();
+			blurHud();
+		});
+		hudRefs.reloadBtn.addEventListener("click", () => {
+			location.reload();
+		});
 
 		hudRefs.hostBtn.addEventListener("click", () => {
 			connectRoom("host", genRoomCode());
@@ -1026,6 +1198,10 @@
 		hudRefs.brandText.textContent = "Crystal Co-op";
 		hudRefs.idleGroup.hidden = active;
 		hudRefs.activeGroup.hidden = !active;
+		if (hudRefs.pauseBtn) {
+			hudRefs.pauseBtn.textContent =
+				liveLevel && liveLevel.pause ? "▶ Resume" : "⏸ Pause";
+		}
 
 		if (active) {
 			hudRefs.codePill.textContent = state.roomCode;

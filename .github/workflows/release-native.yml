@@ -1,10 +1,10 @@
-name: Build Tiny Native Apps (v2.1.0)
+name: Build Tiny Native Apps
 
 on:
   workflow_dispatch:
   push:
     tags:
-      - "v2.1.*"
+      - "v2.*"
 
 permissions:
   contents: write
@@ -15,18 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build Windows portable .exe (~2 MB)
+      - name: Build Windows portable .exe
         working-directory: native-app
         run: cargo build --release
       - name: Prepare artifact
         shell: bash
         run: |
-          cp native-app/target/release/crystal-coop.exe Crystal-Coop-v2.1.0-win-x64.exe
-          ls -lh Crystal-Coop-v2.1.0-win-x64.exe
+          TAG="${GITHUB_REF_NAME:-v2.1.1}"
+          cp native-app/target/release/crystal-coop.exe "Crystal-Coop-${TAG}-win-x64.exe"
+          ls -lh "Crystal-Coop-${TAG}-win-x64.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: Crystal-Coop-v2.1.0-win-x64.exe
+          path: Crystal-Coop-*-win-x64.exe
 
   build-linux:
     runs-on: ubuntu-24.04
@@ -37,11 +38,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf file
-      - name: Build Linux native binary (~2 MB)
+      - name: Build Linux native binary
         working-directory: native-app
         run: cargo build --release
       - name: Package lightweight Linux AppImage
         run: |
+          TAG="${GITHUB_REF_NAME:-v2.1.1}"
           mkdir -p AppDir/usr/bin
           cp native-app/target/release/crystal-coop AppDir/usr/bin/crystal-coop
           cp desktop/build/icon.png AppDir/crystal-coop.png
@@ -64,13 +66,13 @@ jobs:
           chmod +x AppDir/AppRun AppDir/usr/bin/crystal-coop
           curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o appimagetool
           chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir Crystal-Coop-v2.1.0-x86_64.AppImage
-          chmod +x Crystal-Coop-v2.1.0-x86_64.AppImage
-          ls -lh Crystal-Coop-v2.1.0-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "Crystal-Coop-${TAG}-x86_64.AppImage"
+          chmod +x "Crystal-Coop-${TAG}-x86_64.AppImage"
+          ls -lh "Crystal-Coop-${TAG}-x86_64.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
-          path: Crystal-Coop-v2.1.0-x86_64.AppImage
+          path: Crystal-Coop-*-x86_64.AppImage
 
   publish-release:
     needs: [build-windows, build-linux]
@@ -79,24 +81,25 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - name: Create or update GitHub Release v2.1.0
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TAG="${GITHUB_REF_NAME:-v2.1.1}"
           ls -lh
           cat << 'NOTES' > release-notes.md
-          Tiny standalone native apps (~2-3 MB instead of 100 MB Electron!) with real Box2D state-sync multiplayer — no browser extension needed, no screen-sharing!
+          Tiny standalone native apps (~570 KB Windows `.exe` / ~1.5 MB Linux `.AppImage`) with real Box2D state-sync multiplayer — no Electron, no browser extension, no screen-sharing!
 
-          - **Windows (.exe):** `Crystal-Coop-v2.1.0-win-x64.exe` (uses built-in Edge WebView2)
-          - **Linux (.AppImage):** `Crystal-Coop-v2.1.0-x86_64.AppImage` (uses system WebKitGTK 4.1)
-
-          Double-click to open -> click **Host Room** -> send the 6-letter code to your friend -> friend pastes code & clicks **Join**!
+          ### What's new in v2.1.1
+          - Docked 48px top bar (never covers the game!) with **← Map**, **↻ Retry**, **⏸ Pause**, **⛶ Fullscreen (F11)**, and **⟳ Reload** buttons
+          - Crisp HD responsive 4:3 scaling that automatically resizes cleanly without clipping or getting stuck
+          - Real Box2D state-sync multiplayer over Cloudflare (`~3 KB/s`)
           NOTES
-          if gh release view v2.1.0 --repo ${{ github.repository }} >/dev/null 2>&1; then
-            gh release upload v2.1.0 Crystal-Coop-v2.1.0-win-x64.exe Crystal-Coop-v2.1.0-x86_64.AppImage --clobber --repo ${{ github.repository }}
+          if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
+            gh release upload "$TAG" Crystal-Coop-*-win-x64.exe Crystal-Coop-*-x86_64.AppImage --clobber --repo ${{ github.repository }}
           else
-            gh release create v2.1.0 Crystal-Coop-v2.1.0-win-x64.exe Crystal-Coop-v2.1.0-x86_64.AppImage \
+            gh release create "$TAG" Crystal-Coop-*-win-x64.exe Crystal-Coop-*-x86_64.AppImage \
               --repo ${{ github.repository }} \
-              --title "Crystal Co-op v2.1.0 — Tiny ~3 MB Native Apps (Real Multiplayer!)" \
+              --title "Crystal Co-op ${TAG} — Tiny Native Apps (HD Scaling + Controls)" \
               --notes-file release-notes.md
           fi
