@@ -4,7 +4,7 @@
 	<meta charset="UTF-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 	<meta name="color-scheme" content="dark light" />
-	<title>Crystal Co-op v2 — Fireboy &amp; Watergirl Real Multiplayer</title>
+	<title>Crystal Co-op v2.1 — Fireboy &amp; Watergirl Real Multiplayer</title>
 	<link rel="stylesheet" href="/client/styles.css" />
 </head>
 <body>
@@ -12,14 +12,11 @@
 		<div class="brand">
 			<span class="brand-gem" aria-hidden="true"></span>
 			<span class="brand-title">Crystal Co-op</span>
-			<span class="pill" id="connectionBadge" data-state="connected">v2.0 · Real Box2D Sync</span>
+			<span class="pill" id="connectionBadge" data-state="connected">v2.1 · Real Box2D Sync</span>
 		</div>
 		<div class="toolbar-controls">
-			<a class="nav-link" href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">
-				Open Friv Game ↗
-			</a>
-			<a class="nav-link" href="https://github.com/YUST777/crystal-coop/releases/tag/v2.0.0" target="_blank" rel="noopener">
-				GitHub v2.0
+			<a class="nav-link" href="https://github.com/YUST777/crystal-coop/releases/tag/v2.1.0" target="_blank" rel="noopener">
+				GitHub v2.1
 			</a>
 		</div>
 	</header>
@@ -27,70 +24,54 @@
 	<main class="stage">
 		<section class="lobby-card" aria-labelledby="lobbyHeading">
 			<div class="lobby-header">
-				<h1 id="lobbyHeading">Fireboy &amp; Watergirl — Real Online Multiplayer</h1>
+				<h1 id="lobbyHeading">Fireboy &amp; Watergirl — Tiny Native Multiplayer App</h1>
 				<p class="subtitle">
-					Zero screen-sharing, zero 100 MB app! Both players run the real Friv game natively at 60 FPS while syncing Box2D physics &amp; controls at ~3 KB/s over Cloudflare.
+					No 100 MB Electron, no browser extension, no AnyDesk screen-share! Both players run the real Friv game natively at 60 FPS inside a tiny ~2–3 MB app with ~3 KB/s Box2D sync over Cloudflare.
 				</p>
 			</div>
 
-			<form id="joinForm" class="join-form" novalidate>
-				<label for="roomInput" class="field-label">Have a Room Code? Join on Friv</label>
-				<div class="input-row">
-					<input
-						id="roomInput"
-						name="room"
-						type="text"
-						autocomplete="off"
-						autocapitalize="characters"
-						spellcheck="false"
-						placeholder="e.g. K7M9P2"
-						maxlength="24"
-						required
-					/>
-					<button type="submit" class="primary">Launch &amp; Join</button>
-				</div>
-				<p id="formError" class="field-error" role="alert" hidden></p>
-			</form>
-
-			<div class="download-row">
-				<span class="field-label">1. Install Tiny Client (Windows, Linux &amp; macOS — 51 KB)</span>
+			<div class="download-row" style="border-top:none;padding-top:0;">
+				<span class="field-label">Download Standalone App (~2–3 MB, Double-Click to Play)</span>
 				<div class="download-buttons">
 					<a
 						class="download-btn win"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v2.0.0/Crystal-Coop-Extension-v2.0.0.zip"
+						href="https://github.com/YUST777/crystal-coop/releases/download/v2.1.0/Crystal-Coop-v2.1.0-win-x64.exe"
 						download
 					>
-						Chrome / Edge Extension (51 KB)
+						Download Windows (.exe)
 					</a>
 					<a
 						class="download-btn"
-						href="https://github.com/YUST777/crystal-coop/releases/download/v2.0.0/crystal-coop.user.js"
+						href="https://github.com/YUST777/crystal-coop/releases/download/v2.1.0/Crystal-Coop-v2.1.0-x86_64.AppImage"
 						download
 					>
-						Tampermonkey Script (29 KB)
+						Download Linux (.AppImage)
 					</a>
 				</div>
 			</div>
 
 			<ol class="steps-list">
-				<li>Unzip <code>Crystal-Coop-Extension-v2.0.0.zip</code>, open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable <strong>Developer mode</strong>, and click <strong>Load unpacked</strong>.</li>
-				<li>Open <a href="https://www.friv.com/z/games/fireboyandwatergirlcrystal/game.html" target="_blank" rel="noopener">Fireboy &amp; Watergirl Crystal Temple on Friv</a>.</li>
-				<li>Click <strong>Host Room</strong> in the top Crystal Co-op bar, click <strong>Copy Link</strong>, and send it to your friend — both games sync automatically!</li>
+				<li>Download the ~2–3 MB app for your OS (Windows <code>.exe</code> or Linux <code>.AppImage</code>) and open it.</li>
+				<li>Player 1 clicks <strong>Host Room</strong> in the top bar → clicks <strong>Copy Code</strong> and sends the 6-letter code.</li>
+				<li>Player 2 pastes the code into <strong>CODE</strong> → clicks <strong>Join</strong>. Pick any level and play together at native 60 FPS!</li>
 			</ol>
 
 			<div class="controls-guide">
 				<div class="guide-box fire">
 					<strong>Fireboy (P1)</strong>
-					<span>Use Arrow keys or WASD (Auto-Remap ON)</span>
+					<span>Use Arrow keys or WASD (Keys: Any)</span>
 				</div>
 				<div class="guide-box water">
 					<strong>Watergirl (P2)</strong>
-					<span>Use WASD or Arrow keys (Auto-Remap ON)</span>
+					<span>Use WASD or Arrow keys (Keys: Any)</span>
 				</div>
 			</div>
+
+			<p class="host-hint">
+				Prefer playing in your browser instead? Grab the 51 KB
+				<a href="https://github.com/YUST777/crystal-coop/releases/tag/v2.0.0" target="_blank" rel="noopener">Chrome/Edge extension</a>.
+			</p>
 		</section>
 	</main>
-
-	<script type="module" src="/client/main.js"></script>
 </body>
 </html>
