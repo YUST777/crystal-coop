@@ -84,16 +84,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh
+          cat << 'NOTES' > release-notes.md
+          Tiny standalone native apps (~2-3 MB instead of 100 MB Electron!) with real Box2D state-sync multiplayer — no browser extension needed, no screen-sharing!
+
+          - **Windows (.exe):** `Crystal-Coop-v2.1.0-win-x64.exe` (uses built-in Edge WebView2)
+          - **Linux (.AppImage):** `Crystal-Coop-v2.1.0-x86_64.AppImage` (uses system WebKitGTK 4.1)
+
+          Double-click to open -> click **Host Room** -> send the 6-letter code to your friend -> friend pastes code & clicks **Join**!
+          NOTES
           if gh release view v2.1.0 --repo ${{ github.repository }} >/dev/null 2>&1; then
             gh release upload v2.1.0 Crystal-Coop-v2.1.0-win-x64.exe Crystal-Coop-v2.1.0-x86_64.AppImage --clobber --repo ${{ github.repository }}
           else
             gh release create v2.1.0 Crystal-Coop-v2.1.0-win-x64.exe Crystal-Coop-v2.1.0-x86_64.AppImage \
               --repo ${{ github.repository }} \
               --title "Crystal Co-op v2.1.0 — Tiny ~3 MB Native Apps (Real Multiplayer!)" \
-              --notes "Tiny standalone native apps (~2-3 MB instead of 100 MB Electron!) with real Box2D state-sync multiplayer — no browser extension needed, no screen-sharing!
-
-- **Windows (.exe):** \`Crystal-Coop-v2.1.0-win-x64.exe\` (uses built-in Edge WebView2)
-- **Linux (.AppImage):** \`Crystal-Coop-v2.1.0-x86_64.AppImage\` (uses system WebKitGTK 4.1)
-
-Double-click to open -> click **Host Room** -> send the 6-letter code to your friend -> friend pastes code & clicks **Join**!"
+              --notes-file release-notes.md
           fi
