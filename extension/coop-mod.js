@@ -940,17 +940,26 @@
 			}
 		});
 
+		hudRefs.copyBtn.textContent = window.__CRYSTAL_COOP_NATIVE__
+			? "Copy Code"
+			: "Copy Link";
+
 		hudRefs.copyBtn.addEventListener("click", async () => {
 			if (!state.roomCode) return;
-			const link = `${FRIV_GAME_URL}?coop=${state.roomCode}`;
+			const isNative = Boolean(window.__CRYSTAL_COOP_NATIVE__);
+			const text = isNative
+				? state.roomCode
+				: `${FRIV_GAME_URL}?coop=${state.roomCode}`;
 			try {
-				await navigator.clipboard.writeText(link);
+				await navigator.clipboard.writeText(text);
 				hudRefs.copyBtn.textContent = "Copied!";
 			} catch {
-				prompt("Send this link to your friend:", link);
+				prompt(isNative ? "Room code:" : "Send this link to your friend:", text);
 			}
 			setTimeout(() => {
-				if (hudRefs) hudRefs.copyBtn.textContent = "Copy Link";
+				if (hudRefs) {
+					hudRefs.copyBtn.textContent = isNative ? "Copy Code" : "Copy Link";
+				}
 			}, 1400);
 			blurHud();
 		});

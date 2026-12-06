@@ -1,0 +1,19 @@
+[package]
+name = "crystal-coop"
+version = "2.1.0"
+edition = "2021"
+description = "Tiny native real-multiplayer client for Fireboy & Watergirl Crystal Temple"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
