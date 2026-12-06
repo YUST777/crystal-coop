@@ -10,8 +10,38 @@
 	if (window.__FW_COOP_V3__) return;
 	window.__FW_COOP_V3__ = true;
 
+	// ---------- Brave-Style Ad & Tracker Shield ----------
+	const AD_HOST_RE =
+		/(^|\.)(yollamedia\.com|googlesyndication\.com|doubleclick\.net|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|googletagmanager\.com|google-analytics\.com|adfreegames\.com|taboola\.com|outbrain\.com|criteo\.(com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|casalemedia\.com|amazon-adsystem\.com|moatads\.com|2mdn\.net|adsafeprotected\.com|quantserve\.com|scorecardresearch\.com|hotjar\.com|clarity\.ms|adinplay\.com|adsterra\.com|propellerads\.com|popads\.net|mgid\.com|gamemonetize\.com|gamedistribution\.com|fundingchoicesmessages\.google\.com|consent\.cookiebot\.com|cmp\.quantcast\.com|privacy-mgmt\.com|smartadserver\.com|lijit\.com|sharethrough\.com|indexww\.com|33across\.com|yieldmo\.com|bidswitch\.net|id5-sync\.com|gumgum\.com|teads\.tv|prebid\.org|adform\.net|adroll\.com|revcontent\.com|ezoic\.net|playwire\.com|snigelweb\.com|freestar\.com|nitropay\.com|venatusmedia\.com)$/i;
+	const isBlockedAdUrl = (raw) => {
+		if (!raw || typeof raw !== "string") return false;
+		try {
+			return AD_HOST_RE.test(new URL(raw, location.href).hostname);
+		} catch {
+			return false;
+		}
+	};
+	try {
+		window.open = () => null;
+		const origFetch = window.fetch;
+		if (typeof origFetch === "function") {
+			window.fetch = function (input, init) {
+				const u = typeof input === "string" ? input : input?.url;
+				if (isBlockedAdUrl(u)) return Promise.reject(new TypeError("Blocked by shield"));
+				return origFetch.call(this, input, init);
+			};
+		}
+		const origSetAttr = Element.prototype.setAttribute;
+		Element.prototype.setAttribute = function (name, val) {
+			if ((name === "src" || name === "href") && isBlockedAdUrl(String(val || ""))) {
+				if (this.tagName === "SCRIPT" || this.tagName === "IFRAME") return;
+			}
+			return origSetAttr.call(this, name, val);
+		};
+	} catch {}
+
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.0.0";
+	const APP_VERSION = window.__CC_APP_VERSION__ || "3.1.0";
 
 	const state = {
 		role: null, // "host" | "guest" | null

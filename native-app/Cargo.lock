@@ -198,12 +198,18 @@ dependencies = [
 
 [[package]]
 name = "coop-core"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
+ "gio-sys",
+ "glib",
  "serde",
  "serde_json",
  "tao",
  "ureq",
+ "webkit2gtk",
+ "webkit2gtk-sys",
+ "webview2-com",
+ "windows-core",
  "wry",
 ]
 
@@ -498,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "farm-frenzy-2-coop"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "coop-core",
  "winres",
@@ -529,7 +535,7 @@ checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "fireboy-watergirl-coop"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "coop-core",
  "winres",
@@ -1183,9 +1189,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memoffset"

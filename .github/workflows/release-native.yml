@@ -117,21 +117,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.0.0}"
+          TAG="${GITHUB_REF_NAME:-v3.1.0}"
           ls -lh
           cat << 'NOTES' > release-notes.md
-          Two separate, standalone desktop apps with global auto-updates (instant OTA co-op updates + GitHub Releases self-updater) and a clean dark-graphite launcher bar.
+          Two separate, standalone ad-free desktop apps with Brave-style native ad blocking and global auto-updates.
 
           ### Downloads
           - **Fireboy & Watergirl Co-op**: `Fireboy-Watergirl-Coop-win-x64.exe` (Windows) · `Fireboy-Watergirl-Coop-x86_64.AppImage` (Linux)
           - **Farm Frenzy 2 Co-op**: `Farm-Frenzy-2-Coop-win-x64.exe` (Windows) · `Farm-Frenzy-2-Coop-x86_64.AppImage` (Linux)
 
-          ### What's new in v3.0.0
-          - **Two completely separate apps** — Fireboy & Watergirl Co-op and Farm Frenzy 2 Co-op each ship with their own dedicated executable, icon, and isolated app-data storage
-          - **Global auto-updates** — every launch automatically fetches the latest co-op script over Cloudflare OTA and checks GitHub Releases for new app binaries (one-click self-update & relaunch)
-          - **Unslopped launcher UI** — calm dark-graphite top bar with hairline bevels, monochrome icons, and collapsible pill mode
-          - **Improved co-op sync** — 30 Hz velocity-compensated Box2D sync, full level/retry/map/pause sync, keyboard layout independence (`e.code`), and 30 Hz smooth dual-cursor + click forwarding for Farm Frenzy 2
-          - **Permanent secure storage** — persistent app data & caches stored in `~/.local/share/crystal-coop/` (`0700`) on Linux and `%LOCALAPPDATA%\CrystalCoop\` on Windows
+          ### What's new in v3.1.0
+          - **Built-in Brave-style ad & tracker shield** — blocks Yolla Media pre-rolls, Google AdSense/DoubleClick banners, popups, and trackers directly in the native WebKitGTK (Linux) and WebView2 (Windows) network engines before requests leave the machine
+          - **Clean full-window theater mode for Farm Frenzy 2** — removes all white page chrome, sidebars, and promo boxes, and boots straight into the game with zero 12-second pre-roll countdown
+          - **Instant one-click self-update** — existing `v3.0.0` launchers detect `v3.1.0` automatically and update in place
           NOTES
           ASSETS="Fireboy-Watergirl-Coop-win-x64.exe Fireboy-Watergirl-Coop-x86_64.AppImage Farm-Frenzy-2-Coop-win-x64.exe Farm-Frenzy-2-Coop-x86_64.AppImage"
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then

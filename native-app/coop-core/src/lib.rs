@@ -1,3 +1,5 @@
+mod adblock;
+
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io;
@@ -27,6 +29,7 @@ pub struct AppConfig {
 }
 
 enum UserEvent {
+    LoadStartUrl,
     ToggleFullscreen,
     UpdateAvailable { tag: String, url: String },
     ApplyUpdate,
@@ -301,6 +304,7 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     let ipc_proxy = event_loop.create_proxy();
     let check_proxy = event_loop.create_proxy();
     let update_proxy = event_loop.create_proxy();
+    let load_proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title(config.title)
@@ -315,9 +319,9 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     let mut web_context = WebContext::new(Some(webview_dir));
 
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(&start_url)
         .with_initialization_script(&init_script)
         .with_autoplay(true)
+        .with_navigation_handler(|url| !adblock::is_blocked_url(&url))
         .with_ipc_handler(move |req| match req.body().as_str() {
             "toggle-fullscreen" => {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleFullscreen);
@@ -349,6 +353,11 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
         let vbox = window.default_vbox().expect("GTK vbox unavailable");
         builder.build_gtk(vbox)?
     };
+
+    // Install native engine-level Brave-style ad & tracker shield BEFORE loading the URL
+    adblock::install_native_blocker(&webview, &data_dir, move || {
+        let _ = load_proxy.send_event(UserEvent::LoadStartUrl);
+    });
 
     // Background GitHub Releases check (non-blocking)
     let version = config.version;
@@ -386,6 +395,9 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::UserEvent(UserEvent::LoadStartUrl) => {
+                let _ = webview.load_url(&start_url);
+            }
             Event::UserEvent(UserEvent::ToggleFullscreen) => {
                 if window.fullscreen().is_some() {
                     window.set_fullscreen(None);

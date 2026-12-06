@@ -12,8 +12,89 @@
 	if (window.__FF2_COOP_V3__) return;
 	window.__FF2_COOP_V3__ = true;
 
+	// ---------- Brave-Style Ad & Tracker Shield (runs at document-start) ----------
+	const AD_HOST_RE =
+		/(^|\.)(yollamedia\.com|googlesyndication\.com|doubleclick\.net|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|googletagmanager\.com|google-analytics\.com|adfreegames\.com|taboola\.com|outbrain\.com|criteo\.(com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|casalemedia\.com|amazon-adsystem\.com|moatads\.com|2mdn\.net|adsafeprotected\.com|quantserve\.com|scorecardresearch\.com|hotjar\.com|clarity\.ms|adinplay\.com|adsterra\.com|propellerads\.com|popads\.net|mgid\.com|gamemonetize\.com|gamedistribution\.com|fundingchoicesmessages\.google\.com|consent\.cookiebot\.com|cmp\.quantcast\.com|privacy-mgmt\.com|smartadserver\.com|lijit\.com|sharethrough\.com|indexww\.com|33across\.com|yieldmo\.com|bidswitch\.net|id5-sync\.com|gumgum\.com|teads\.tv|prebid\.org|adform\.net|adroll\.com|revcontent\.com|ezoic\.net|playwire\.com|snigelweb\.com|freestar\.com|nitropay\.com|venatusmedia\.com)$/i;
+
+	function isBlockedAdUrl(raw) {
+		if (!raw || typeof raw !== "string") return false;
+		try {
+			const u = new URL(raw, location.href);
+			return AD_HOST_RE.test(u.hostname);
+		} catch {
+			return /yollamedia|googlesyndication|doubleclick|adservice\.google|imasdk\.googleapis|adfreegames/i.test(raw);
+		}
+	}
+
+	function installAdShield() {
+		try {
+			Object.defineProperty(window, "YMPB", { value: undefined, writable: false, configurable: false });
+		} catch {}
+		try {
+			window.open = () => null;
+		} catch {}
+
+		const origFetch = window.fetch;
+		if (typeof origFetch === "function") {
+			window.fetch = function (input, init) {
+				const u = typeof input === "string" ? input : input?.url;
+				if (isBlockedAdUrl(u)) return Promise.reject(new TypeError("Blocked by shield"));
+				return origFetch.call(this, input, init);
+			};
+		}
+
+		const origXhrOpen = XMLHttpRequest.prototype.open;
+		XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+			if (isBlockedAdUrl(String(url || ""))) {
+				this.__ccBlocked = true;
+				return;
+			}
+			return origXhrOpen.call(this, method, url, ...rest);
+		};
+		const origXhrSend = XMLHttpRequest.prototype.send;
+		XMLHttpRequest.prototype.send = function (...args) {
+			if (this.__ccBlocked) return;
+			return origXhrSend.apply(this, args);
+		};
+
+		const origSetAttr = Element.prototype.setAttribute;
+		Element.prototype.setAttribute = function (name, val) {
+			if ((name === "src" || name === "href") && isBlockedAdUrl(String(val || ""))) {
+				if (this.tagName === "SCRIPT" || this.tagName === "IFRAME") return;
+			}
+			return origSetAttr.call(this, name, val);
+		};
+
+		const scrubNode = (node) => {
+			if (!node || node.nodeType !== 1) return;
+			const tag = node.tagName;
+			if (tag === "SCRIPT" || tag === "IFRAME" || tag === "INS") {
+				const src = node.getAttribute?.("src") || "";
+				if (tag === "INS" || isBlockedAdUrl(src)) {
+					node.remove();
+					return;
+				}
+			}
+			if (
+				node.classList?.contains("ympb_target") ||
+				node.classList?.contains("playAdFree") ||
+				node.id === "adContainer"
+			) {
+				node.remove();
+			}
+		};
+
+		const obs = new MutationObserver((muts) => {
+			for (const m of muts) {
+				for (const n of m.addedNodes) scrubNode(n);
+			}
+		});
+		obs.observe(document.documentElement, { childList: true, subtree: true });
+	}
+	installAdShield();
+
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.0.0";
+	const APP_VERSION = window.__CC_APP_VERSION__ || "3.1.0";
 
 	function postIpc(msg) {
 		if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -179,14 +260,113 @@
 			}
 		});
 
+		function applyTheaterStyle() {
+			if (document.getElementById("ff2-theater-style")) return;
+			const st = document.createElement("style");
+			st.id = "ff2-theater-style";
+			st.textContent = `
+				html, body {
+					background: #141415 !important;
+					color: #ededed !important;
+					margin: 0 !important;
+					padding: 0 !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					overflow: hidden !important;
+				}
+				body > :not(main):not(#ff2-coop-hud),
+				#wrap > :not(.game),
+				.game > .intro,
+				.game > .container > .container,
+				[data-type="yad"],
+				#zygomaticBar, header, nav, footer, aside, .navbar,
+				.ympb_target, .playAdFree, .gameTabs,
+				ins.adsbygoogle, [id*="google_ads"], [id*="adContainer"],
+				iframe[src*="doubleclick"], iframe[src*="googlesyndication"],
+				iframe[src*="yollamedia"], [class*="cookie"], [id*="cookie"],
+				[class*="consent"], [id*="consent"] {
+					display: none !important;
+					visibility: hidden !important;
+					pointer-events: none !important;
+				}
+				main, #wrap, .game, .game > .container {
+					background: #141415 !important;
+					margin: 0 !important;
+					padding: 0 !important;
+					border: 0 !important;
+					box-shadow: none !important;
+					max-width: none !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					overflow: hidden !important;
+				}
+				.embed-game {
+					position: fixed !important;
+					inset: 0 !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					max-width: none !important;
+					max-height: none !important;
+					aspect-ratio: auto !important;
+					margin: 0 !important;
+					padding: 0 !important;
+					border-radius: 0 !important;
+					background: #141415 !important;
+					z-index: 1000 !important;
+					display: flex !important;
+					align-items: center !important;
+					justify-content: center !important;
+					overflow: hidden !important;
+				}
+				.embed-game::before { display: none !important; }
+				.embed-game-item {
+					width: 100vw !important;
+					height: 100vh !important;
+					background: #141415 !important;
+					display: flex !important;
+					align-items: center !important;
+					justify-content: center !important;
+				}
+				.embed-game iframe#gameFrame,
+				.embed-game iframe[src*="htmlgames"] {
+					position: fixed !important;
+					inset: 0 !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					max-width: 100vw !important;
+					max-height: 100vh !important;
+					border: 0 !important;
+					margin: 0 !important;
+					padding: 0 !important;
+					display: block !important;
+					background: #141415 !important;
+				}
+			`;
+			(document.head || document.documentElement).appendChild(st);
+		}
+		applyTheaterStyle();
+
+		function autoStartGame() {
+			let tries = 0;
+			const tick = () => {
+				if (document.getElementById("gameFrame")) return;
+				const btn = document.querySelector("a.startGame");
+				if (btn) {
+					btn.click();
+				}
+				if (++tries < 12) setTimeout(tick, 350);
+			};
+			if (document.readyState === "complete") {
+				setTimeout(tick, 200);
+			} else {
+				window.addEventListener("load", () => setTimeout(tick, 200), { once: true });
+			}
+		}
+		autoStartGame();
+
 		function mountHud() {
 			if (hud || !document.body) return;
-			const st = document.createElement("style");
-			st.textContent = `
-				body { background: #141415 !important; }
-				.embed-game { border-radius: 12px !important; overflow: hidden !important; }
-			`;
-			document.head?.appendChild(st);
+			applyTheaterStyle();
 
 			const host = document.createElement("div");
 			host.id = "ff2-coop-hud";
@@ -427,9 +607,6 @@
 			});
 
 			updateHud();
-			setTimeout(() => {
-				document.querySelector(".embed-game")?.scrollIntoView({ behavior: "instant", block: "center" });
-			}, 500);
 		}
 
 		function updateHud() {
@@ -488,6 +665,13 @@
 	// =========================================================================
 	// INNER GAME IFRAME: Pure DOM 30 Hz Dual-Cursor + Pointer Co-op
 	// =========================================================================
+
+	const innerStyle = document.createElement("style");
+	innerStyle.textContent = `
+		html, body { background: #141415 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
+		ins.adsbygoogle, [id*="google_ads"], [id*="adContainer"], .ympb_target { display: none !important; }
+	`;
+	(document.head || document.documentElement).appendChild(innerStyle);
 
 	let lastCursorAt = 0;
 	let remoteGuard = false;
