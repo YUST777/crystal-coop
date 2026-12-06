@@ -94,7 +94,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.1.0";
+	const APP_VERSION = window.__CC_APP_VERSION__ || "3.2.0";
 
 	function postIpc(msg) {
 		if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -252,9 +252,35 @@
 			};
 		}
 
+		let pendingSaves = null;
+
 		window.addEventListener("message", (ev) => {
 			const d = ev.data;
-			if (!d || !d.__ff2_up || !state.role || !state.peerOnline) return;
+			if (!d || !d.__ff2_up) return;
+			if (d.kind === "ready-for-saves" && pendingSaves) {
+				toFrames({ kind: "import-saves", saves: pendingSaves.saves, overwrite: pendingSaves.overwrite });
+				return;
+			}
+			if (d.kind === "saves-applied") {
+				const btn = document.getElementById("ff2-coop-hud")?.shadowRoot?.getElementById("saveSyncBtn");
+				if (btn) btn.style.opacity = "";
+				const total = (d.count || 0) + (pendingSaves?.outerCount || 0);
+				const wasManual = Boolean(pendingSaves?.overwrite);
+				pendingSaves = null;
+				if (d.count > 0) {
+					if (hud) hud.brandLabel.textContent = `Imported ${total} saves`;
+					setTimeout(() => {
+						const frame = document.getElementById("gameFrame");
+						if (frame) frame.src = frame.src;
+						setTimeout(() => updateHud(), 1200);
+					}, 500);
+				} else if (wasManual && hud) {
+					hud.brandLabel.textContent = total > 0 ? `Imported ${total} saves` : "Up to date";
+					setTimeout(() => updateHud(), 1800);
+				}
+				return;
+			}
+			if (!state.role || !state.peerOnline) return;
 			if (d.kind === "cursor" || d.kind === "pdown" || d.kind === "pup") {
 				sendNet({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
 			}
@@ -518,6 +544,9 @@
 						<button type="button" class="icon-only" id="reloadBtn" title="Reload">
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
 						</button>
+						<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
 						<span class="sep"></span>
 
 						<span class="row" id="idleGroup">
@@ -571,6 +600,13 @@
 			});
 			shadow.getElementById("fsBtn").addEventListener("click", toggleFullscreen);
 			shadow.getElementById("reloadBtn").addEventListener("click", () => location.reload());
+			const saveSyncBtn = shadow.getElementById("saveSyncBtn");
+			saveSyncBtn.addEventListener("click", () => {
+				saveSyncBtn.style.opacity = "0.5";
+				if (!postIpc("sync-browser-save")) {
+					saveSyncBtn.style.opacity = "";
+				}
+			});
 			shadow.getElementById("hostBtn").addEventListener("click", () => connect("host", genCode()));
 
 			const doJoin = () => {
@@ -643,6 +679,37 @@
 				}
 			}
 		}
+
+		window.__ccImportSaves = (savesByOrigin, overwrite) => {
+			const btn = document.getElementById("ff2-coop-hud")?.shadowRoot?.getElementById("saveSyncBtn");
+			let outerCount = 0;
+			if (savesByOrigin && typeof savesByOrigin === "object") {
+				for (const [orig, kv] of Object.entries(savesByOrigin)) {
+					if (!kv || typeof kv !== "object") continue;
+					if (!orig.toLowerCase().includes("puzzle-games.com")) continue;
+					for (const [k, v] of Object.entries(kv)) {
+						try {
+							const existing = localStorage.getItem(k);
+							if (overwrite ? existing !== v : existing === null) {
+								localStorage.setItem(k, String(v));
+								outerCount++;
+							}
+						} catch {}
+					}
+				}
+			}
+			pendingSaves = { saves: savesByOrigin || {}, overwrite: Boolean(overwrite), outerCount };
+			const hasFrame = Boolean(document.getElementById("gameFrame"));
+			if (hasFrame) {
+				toFrames({ kind: "import-saves", saves: pendingSaves.saves, overwrite: pendingSaves.overwrite });
+			} else if (overwrite) {
+				if (btn) btn.style.opacity = "";
+				if (hud) {
+					hud.brandLabel.textContent = outerCount > 0 ? `Imported ${outerCount} saves` : "Up to date";
+					setTimeout(() => updateHud(), 1800);
+				}
+			}
+		};
 
 		window.__ccSetUpdate = (tag, status) => {
 			if (status === "error") {
@@ -740,9 +807,34 @@
 		} catch {}
 	}, true);
 
+	try {
+		window.top.postMessage({ __ff2_up: true, kind: "ready-for-saves" }, "*");
+	} catch {}
+
 	window.addEventListener("message", (ev) => {
 		const d = ev.data;
 		if (!d || !d.__ff2_down) return;
+		if (d.kind === "import-saves") {
+			let count = 0;
+			const saves = d.saves || {};
+			for (const [orig, kv] of Object.entries(saves)) {
+				if (!kv || typeof kv !== "object") continue;
+				if (!orig.toLowerCase().includes("htmlgames.com")) continue;
+				for (const [k, v] of Object.entries(kv)) {
+					try {
+						const existing = localStorage.getItem(k);
+						if (d.overwrite ? existing !== v : existing === null) {
+							localStorage.setItem(k, String(v));
+							count++;
+						}
+					} catch {}
+				}
+			}
+			try {
+				window.top.postMessage({ __ff2_up: true, kind: "saves-applied", count }, "*");
+			} catch {}
+			return;
+		}
 		if (d.kind === "peer-left" || d.kind === "room-off") {
 			if (friendCursor) friendCursor.style.display = "none";
 			return;

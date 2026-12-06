@@ -10,6 +10,7 @@ fn main() -> wry::Result<()> {
         title: "Fireboy & Watergirl Co-op",
         game_url: "https://www.friv.com/z/games/fireboyandwatergirlcrystal/index-x.html",
         ota_url: "https://crystal-coop.yousefmsmsallah.workers.dev/mod/fw.js",
+        save_hosts: &["friv.com"],
         asset_name_win: "Fireboy-Watergirl-Coop-win-x64.exe",
         asset_name_linux: "Fireboy-Watergirl-Coop-x86_64.AppImage",
         fallback_mod_js: FALLBACK_MOD_JS,

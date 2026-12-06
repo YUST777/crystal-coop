@@ -41,7 +41,7 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.1.0";
+	const APP_VERSION = window.__CC_APP_VERSION__ || "3.2.0";
 
 	const state = {
 		role: null, // "host" | "guest" | null
@@ -1002,6 +1002,9 @@
 					<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
 						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
 					</button>
+					<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+					</button>
 					<span class="sep"></span>
 
 					<span class="row" id="idleGroup">
@@ -1083,6 +1086,15 @@
 
 		shadow.getElementById("fsBtn").addEventListener("click", () => {
 			toggleFullscreen();
+			blurHud();
+		});
+
+		const saveSyncBtn = shadow.getElementById("saveSyncBtn");
+		saveSyncBtn.addEventListener("click", () => {
+			saveSyncBtn.style.opacity = "0.5";
+			if (!postIpc("sync-browser-save")) {
+				saveSyncBtn.style.opacity = "";
+			}
 			blurHud();
 		});
 
@@ -1209,6 +1221,37 @@
 			}
 		}
 	}
+
+	// Native Rust browser-save importer callback
+	window.__ccImportSaves = (savesByOrigin, overwrite) => {
+		const btn = document.getElementById("fw-coop-hud")?.shadowRoot?.getElementById("saveSyncBtn");
+		if (btn) btn.style.opacity = "";
+		if (!savesByOrigin || typeof savesByOrigin !== "object") return;
+		let applied = 0;
+		for (const [orig, kv] of Object.entries(savesByOrigin)) {
+			if (!kv || typeof kv !== "object") continue;
+			if (!orig.toLowerCase().includes("friv.com")) continue;
+			for (const [k, v] of Object.entries(kv)) {
+				try {
+					const existing = localStorage.getItem(k);
+					if (overwrite ? existing !== v : existing === null) {
+						localStorage.setItem(k, String(v));
+						applied++;
+					}
+				} catch {}
+			}
+		}
+		if (applied > 0) {
+			if (hud) hud.brandLabel.textContent = `Imported ${applied} saves`;
+			setTimeout(() => location.reload(), 650);
+		} else if (overwrite && hud) {
+			const prev = hud.brandLabel.textContent;
+			hud.brandLabel.textContent = "Up to date";
+			setTimeout(() => {
+				if (hud) hud.brandLabel.textContent = prev;
+			}, 1800);
+		}
+	};
 
 	// Native Rust updater callback
 	window.__ccSetUpdate = (tag, status) => {

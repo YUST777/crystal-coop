@@ -1,4 +1,5 @@
 mod adblock;
+mod save_import;
 
 use serde::Deserialize;
 use std::fs::{self, File};
@@ -22,6 +23,7 @@ pub struct AppConfig {
     pub title: &'static str,
     pub game_url: &'static str,
     pub ota_url: &'static str,
+    pub save_hosts: &'static [&'static str],
     pub asset_name_win: &'static str,
     pub asset_name_linux: &'static str,
     pub fallback_mod_js: &'static str,
@@ -34,6 +36,8 @@ enum UserEvent {
     UpdateAvailable { tag: String, url: String },
     ApplyUpdate,
     UpdateFailed,
+    SyncBrowserSave,
+    BrowserSavesReady { json: String, overwrite: bool },
     Quit,
 }
 
@@ -305,6 +309,8 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     let check_proxy = event_loop.create_proxy();
     let update_proxy = event_loop.create_proxy();
     let load_proxy = event_loop.create_proxy();
+    let auto_save_proxy = event_loop.create_proxy();
+    let manual_save_proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title(config.title)
@@ -328,6 +334,9 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
             }
             "apply-update" => {
                 let _ = ipc_proxy.send_event(UserEvent::ApplyUpdate);
+            }
+            "sync-browser-save" => {
+                let _ = ipc_proxy.send_event(UserEvent::SyncBrowserSave);
             }
             _ => {}
         })
@@ -362,6 +371,7 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     // Background GitHub Releases check (non-blocking)
     let version = config.version;
     let app_id = config.app_id;
+    let save_hosts = config.save_hosts;
     let asset_win = config.asset_name_win;
     let asset_linux = config.asset_name_linux;
     let ota_url = config.ota_url;
@@ -377,6 +387,7 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
             title,
             game_url,
             ota_url,
+            save_hosts,
             asset_name_win: asset_win,
             asset_name_linux: asset_linux,
             fallback_mod_js,
@@ -387,8 +398,28 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
         }
     });
 
+    // Automatic one-time browser progress import (runs once per app in background)
+    let imported_flag = data_dir.join(format!("browser-save-imported-{app_id}.flag"));
+    if !imported_flag.exists() && !save_hosts.is_empty() {
+        let flag_path = imported_flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1600));
+            let saves = save_import::scan_browser_saves(save_hosts);
+            let _ = fs::write(&flag_path, "1");
+            if !saves.is_empty() {
+                if let Ok(json) = serde_json::to_string(&saves) {
+                    let _ = auto_save_proxy.send_event(UserEvent::BrowserSavesReady {
+                        json,
+                        overwrite: false,
+                    });
+                }
+            }
+        });
+    }
+
     let mut pending_update: Option<(String, String)> = None;
     let mut update_in_progress = false;
+    let mut save_sync_in_progress = false;
 
     event_loop.run(move |event, _, control_flow| {
         let _keep_ctx_alive = &web_context;
@@ -439,6 +470,29 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
                 let _ = webview.evaluate_script(
                     "if (window.__ccSetUpdate) window.__ccSetUpdate(null, 'error');",
                 );
+            }
+            Event::UserEvent(UserEvent::SyncBrowserSave) => {
+                if save_sync_in_progress {
+                    return;
+                }
+                save_sync_in_progress = true;
+                let proxy = manual_save_proxy.clone();
+                std::thread::spawn(move || {
+                    let saves = save_import::scan_browser_saves(save_hosts);
+                    let json = serde_json::to_string(&saves).unwrap_or_else(|_| "{}".to_string());
+                    let _ = proxy.send_event(UserEvent::BrowserSavesReady {
+                        json,
+                        overwrite: true,
+                    });
+                });
+            }
+            Event::UserEvent(UserEvent::BrowserSavesReady { json, overwrite }) => {
+                save_sync_in_progress = false;
+                let flag = if overwrite { "true" } else { "false" };
+                let js = format!(
+                    "if (window.__ccImportSaves) window.__ccImportSaves({json}, {flag});"
+                );
+                let _ = webview.evaluate_script(&js);
             }
             Event::UserEvent(UserEvent::Quit) => {
                 *control_flow = ControlFlow::Exit;

@@ -117,19 +117,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.1.0}"
+          TAG="${GITHUB_REF_NAME:-v3.2.0}"
           ls -lh
           cat << 'NOTES' > release-notes.md
-          Two separate, standalone ad-free desktop apps with Brave-style native ad blocking and global auto-updates.
+          Two separate, standalone ad-free desktop apps with Brave-style native ad blocking, automatic browser save progress import, and global auto-updates.
 
           ### Downloads
           - **Fireboy & Watergirl Co-op**: `Fireboy-Watergirl-Coop-win-x64.exe` (Windows) · `Fireboy-Watergirl-Coop-x86_64.AppImage` (Linux)
           - **Farm Frenzy 2 Co-op**: `Farm-Frenzy-2-Coop-win-x64.exe` (Windows) · `Farm-Frenzy-2-Coop-x86_64.AppImage` (Linux)
 
-          ### What's new in v3.1.0
-          - **Built-in Brave-style ad & tracker shield** — blocks Yolla Media pre-rolls, Google AdSense/DoubleClick banners, popups, and trackers directly in the native WebKitGTK (Linux) and WebView2 (Windows) network engines before requests leave the machine
-          - **Clean full-window theater mode for Farm Frenzy 2** — removes all white page chrome, sidebars, and promo boxes, and boots straight into the game with zero 12-second pre-roll countdown
-          - **Instant one-click self-update** — existing `v3.0.0` launchers detect `v3.1.0` automatically and update in place
+          ### What's new in v3.2.0
+          - **Automatic browser progress import** — automatically scans your installed browsers (Brave, Brave Origin, Chrome, Chromium, Edge, Vivaldi, Opera) strictly for the game's own `localStorage` progress (including partitioned iframe storage and live `.log` writes) and brings your unlocked levels right into the app
+          - **One-click Sync Save button** — re-sync progress from your browser anytime from the launcher bar
+          - **Built-in Brave-style ad shield & full-window theater mode** — zero pre-rolls, zero sidebar ads, instant game launch
           NOTES
           ASSETS="Fireboy-Watergirl-Coop-win-x64.exe Fireboy-Watergirl-Coop-x86_64.AppImage Farm-Frenzy-2-Coop-win-x64.exe Farm-Frenzy-2-Coop-x86_64.AppImage"
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
