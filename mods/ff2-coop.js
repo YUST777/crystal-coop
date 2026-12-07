@@ -100,7 +100,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.6.0";
+	const MOD_VERSION = "3.7.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -136,6 +136,7 @@
 			roomCode: null,
 			wsConnected: false,
 			peerOnline: false,
+			p2p: false,
 			pingMs: null,
 			minimized: false,
 			updateTag: window.__CC_PENDING_UPDATE__ || null,
@@ -145,12 +146,32 @@
 		};
 
 		let ws = null;
+		let pc = null;
+		let dcFast = null;
+		let dcRel = null;
+		let rtcRetryTimer = null;
+		let pendingIce = [];
 		let pingTimer = null;
+		let wsKeepaliveTimer = null;
 		let reconnectTimer = null;
 		let pollTimeout = null;
 		let pollInterval = null;
+		let emaPingMs = 0;
 		let hud = null;
 		const chatHistory = [];
+
+		const RTC_CFG = {
+			iceServers: [
+				{ urls: "stun:stun.cloudflare.com:3478" },
+				{ urls: "stun:stun.l.google.com:19302" },
+				{ urls: "stun:stun1.l.google.com:19302" },
+			],
+			bundlePolicy: "max-bundle",
+		};
+
+		function isP2pOpen() {
+			return Boolean(dcFast && dcFast.readyState === "open");
+		}
 
 		function genCode() {
 			const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -161,10 +182,131 @@
 			return out;
 		}
 
-		function sendNet(obj) {
-			if (ws && ws.readyState === WebSocket.OPEN) {
-				ws.send(JSON.stringify(obj));
+		function sendWs(obj) {
+			if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+		}
+
+		function sendFast(obj) {
+			const raw = JSON.stringify(obj);
+			if (dcFast && dcFast.readyState === "open") {
+				try {
+					if (dcFast.bufferedAmount < 65536) {
+						dcFast.send(raw);
+						return;
+					}
+				} catch {}
 			}
+			if (ws && ws.readyState === WebSocket.OPEN) ws.send(raw);
+		}
+
+		function sendNet(obj) {
+			const raw = JSON.stringify(obj);
+			if (dcRel && dcRel.readyState === "open") {
+				try { dcRel.send(raw); return; } catch {}
+			}
+			if (ws && ws.readyState === WebSocket.OPEN) ws.send(raw);
+		}
+
+		function closeRtc() {
+			clearTimeout(rtcRetryTimer);
+			rtcRetryTimer = null;
+			pendingIce = [];
+			if (dcFast) { try { dcFast.onopen = dcFast.onclose = dcFast.onmessage = null; dcFast.close(); } catch {} dcFast = null; }
+			if (dcRel) { try { dcRel.onopen = dcRel.onclose = dcRel.onmessage = null; dcRel.close(); } catch {} dcRel = null; }
+			if (pc) { try { pc.onicecandidate = pc.ondatachannel = pc.oniceconnectionstatechange = null; pc.close(); } catch {} pc = null; }
+			if (state.p2p) { state.p2p = false; updateHud(); }
+		}
+
+		function attachDc(ch, isFast) {
+			if (isFast) dcFast = ch;
+			else dcRel = ch;
+			ch.onopen = () => {
+				if (isP2pOpen() && !state.p2p) {
+					state.p2p = true;
+					sendFast({ type: "p2p-ping", ts: performance.now() });
+					updateHud();
+				}
+			};
+			ch.onclose = () => {
+				if (isFast) dcFast = null;
+				else dcRel = null;
+				if (!isP2pOpen() && state.p2p) { state.p2p = false; updateHud(); }
+			};
+			ch.onmessage = (ev) => {
+				if (typeof ev.data === "string") handlePeerMsg(ev.data);
+			};
+		}
+
+		function createPeerConnection() {
+			closeRtc();
+			if (typeof RTCPeerConnection !== "function") return null;
+			const conn = new RTCPeerConnection(RTC_CFG);
+			pc = conn;
+			conn.onicecandidate = (ev) => { if (ev.candidate) sendWs({ type: "rtc-ice", c: ev.candidate }); };
+			conn.ondatachannel = (ev) => attachDc(ev.channel, ev.channel.label === "fast");
+			conn.oniceconnectionstatechange = () => {
+				if (pc !== conn) return;
+				if (conn.iceConnectionState === "failed" || conn.iceConnectionState === "closed") {
+					closeRtc();
+					if (state.role === "host" && state.peerOnline) {
+						rtcRetryTimer = setTimeout(() => {
+							if (state.role === "host" && state.peerOnline && !pc) startRtcHost();
+						}, 2500);
+					}
+				}
+			};
+			return conn;
+		}
+
+		async function startRtcHost() {
+			if (state.role !== "host" || !state.peerOnline) return;
+			const conn = createPeerConnection();
+			if (!conn) return;
+			try {
+				attachDc(conn.createDataChannel("fast", { ordered: false, maxRetransmits: 0 }), true);
+				attachDc(conn.createDataChannel("rel", { ordered: true }), false);
+				const offer = await conn.createOffer();
+				if (pc !== conn) return;
+				await conn.setLocalDescription(offer);
+				sendWs({ type: "rtc-offer", sdp: conn.localDescription });
+			} catch { closeRtc(); }
+		}
+
+		async function handleRtcOffer(sdp) {
+			if (state.role !== "guest") return;
+			const conn = createPeerConnection();
+			if (!conn) return;
+			try {
+				await conn.setRemoteDescription(new RTCSessionDescription(sdp));
+				for (const c of pendingIce) { try { await conn.addIceCandidate(new RTCIceCandidate(c)); } catch {} }
+				pendingIce = [];
+				const answer = await conn.createAnswer();
+				if (pc !== conn) return;
+				await conn.setLocalDescription(answer);
+				sendWs({ type: "rtc-answer", sdp: conn.localDescription });
+			} catch { closeRtc(); }
+		}
+
+		async function handleRtcAnswer(sdp) {
+			if (!pc || pc.signalingState !== "have-local-offer") return;
+			try {
+				await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+				for (const c of pendingIce) { try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch {} }
+				pendingIce = [];
+			} catch {}
+		}
+
+		async function handleRtcIce(c) {
+			if (!c) return;
+			if (!pc || !pc.remoteDescription) { if (pendingIce.length < 48) pendingIce.push(c); return; }
+			try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch {}
+		}
+
+		function recordRtt(raw) {
+			const clamped = Math.max(1, Math.min(2000, raw));
+			emaPingMs = emaPingMs ? emaPingMs * 0.72 + clamped * 0.28 : clamped;
+			const rounded = Math.round(emaPingMs);
+			if (state.pingMs !== rounded) { state.pingMs = rounded; updateHud(); }
 		}
 
 		function toFrames(msg) {
@@ -175,11 +317,51 @@
 			});
 		}
 
+		function handlePeerMsg(rawData) {
+			let msg;
+			try { msg = JSON.parse(rawData); } catch { return; }
+			if (msg.type === "pong" && typeof msg.ts === "number") {
+				if (!isP2pOpen()) recordRtt(performance.now() - msg.ts);
+			} else if (msg.type === "p2p-ping" && typeof msg.ts === "number") {
+				sendFast({ type: "p2p-pong", ts: msg.ts });
+			} else if (msg.type === "p2p-pong" && typeof msg.ts === "number") {
+				recordRtt(performance.now() - msg.ts);
+			} else if (msg.type === "rtc-offer" && msg.sdp) {
+				handleRtcOffer(msg.sdp);
+			} else if (msg.type === "rtc-answer" && msg.sdp) {
+				handleRtcAnswer(msg.sdp);
+			} else if (msg.type === "rtc-ice" && msg.c) {
+				handleRtcIce(msg.c);
+			} else if (msg.type === "welcome") {
+				state.peerOnline = Boolean(msg.peerPresent);
+				if (state.role === "host" && state.peerOnline) startRtcHost();
+				updateHud();
+			} else if (msg.type === "peer-joined") {
+				state.peerOnline = true;
+				if (state.role === "host") startRtcHost();
+				updateHud();
+			} else if (msg.type === "peer-left") {
+				state.peerOnline = false;
+				closeRtc();
+				toFrames({ kind: "peer-left" });
+				updateHud();
+			} else if (msg.type === "chat" && typeof msg.text === "string") {
+				appendChatMessage(msg.who || "Friend", msg.text, false);
+			} else if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
+				toFrames({ kind: "ping-mark", nx: msg.nx, ny: msg.ny, who: msg.who || "Friend", pkind: msg.kind || "ping" });
+			} else if (msg.type === "cursor" || msg.type === "pdown" || msg.type === "pup") {
+				toFrames({ kind: msg.type, nx: msg.nx, ny: msg.ny, b: msg.b });
+			}
+		}
+
 		function disconnect() {
 			clearTimeout(reconnectTimer);
 			clearInterval(pingTimer);
+			clearInterval(wsKeepaliveTimer);
 			reconnectTimer = null;
 			pingTimer = null;
+			wsKeepaliveTimer = null;
+			closeRtc();
 			if (ws) {
 				try {
 					ws.onclose = null;
@@ -191,7 +373,9 @@
 			state.roomCode = null;
 			state.wsConnected = false;
 			state.peerOnline = false;
+			state.p2p = false;
 			state.pingMs = null;
+			emaPingMs = 0;
 			state.chatOpen = false;
 			state.unreadChat = 0;
 			toFrames({ kind: "room-off" });
@@ -223,49 +407,28 @@
 			ws.onopen = () => {
 				state.wsConnected = true;
 				updateHud();
+				sendWs({ type: "ping", ts: performance.now() });
 				pingTimer = setInterval(() => {
-					sendNet({ type: "ping", ts: performance.now() });
-				}, 2500);
+					if (isP2pOpen()) sendFast({ type: "p2p-ping", ts: performance.now() });
+					else sendWs({ type: "ping", ts: performance.now() });
+				}, 1500);
+				wsKeepaliveTimer = setInterval(() => {
+					if (isP2pOpen()) sendWs({ type: "ping", ts: performance.now() });
+				}, 12000);
 			};
 
 			ws.onmessage = (ev) => {
-				let msg;
-				try {
-					msg = JSON.parse(ev.data);
-				} catch {
-					return;
-				}
-				if (msg.type === "pong" && typeof msg.ts === "number") {
-					state.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
-					updateHud();
-				} else if (msg.type === "welcome") {
-					state.peerOnline = Boolean(msg.peerPresent);
-					updateHud();
-				} else if (msg.type === "peer-joined") {
-					state.peerOnline = true;
-					updateHud();
-				} else if (msg.type === "peer-left") {
-					state.peerOnline = false;
-					toFrames({ kind: "peer-left" });
-					updateHud();
-				} else if (msg.type === "chat" && typeof msg.text === "string") {
-					appendChatMessage(msg.who || "Friend", msg.text, false);
-				} else if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
-					toFrames({ kind: "ping-mark", nx: msg.nx, ny: msg.ny, who: msg.who || "Friend", pkind: msg.kind || "ping" });
-				} else if (
-					msg.type === "cursor" ||
-					msg.type === "pdown" ||
-					msg.type === "pup"
-				) {
-					toFrames({ kind: msg.type, nx: msg.nx, ny: msg.ny, b: msg.b });
-				}
+				if (typeof ev.data === "string") handlePeerMsg(ev.data);
 			};
 
 			ws.onclose = () => {
 				state.wsConnected = false;
 				state.peerOnline = false;
 				clearInterval(pingTimer);
+				clearInterval(wsKeepaliveTimer);
 				pingTimer = null;
+				wsKeepaliveTimer = null;
+				closeRtc();
 				updateHud();
 				if (state.role && state.roomCode) {
 					const r = state.role;
@@ -292,8 +455,10 @@
 			ac.abort();
 			clearTimeout(reconnectTimer);
 			clearInterval(pingTimer);
+			clearInterval(wsKeepaliveTimer);
 			clearTimeout(pollTimeout);
 			clearInterval(pollInterval);
+			closeRtc();
 			if (ws) {
 				try {
 					ws.onopen = null;
@@ -388,7 +553,9 @@
 				return;
 			}
 			if (!state.peerOnline) return;
-			if (d.kind === "cursor" || d.kind === "pdown" || d.kind === "pup") {
+			if (d.kind === "cursor") {
+				sendFast({ type: "cursor", nx: d.nx, ny: d.ny });
+			} else if (d.kind === "pdown" || d.kind === "pup") {
 				sendNet({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
 			}
 		}, sig);
@@ -845,7 +1012,8 @@
 				if (hud.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
 				if (state.peerOnline) {
 					hud.dot.className = "dot ok";
-					hud.statusText.textContent = state.pingMs ? `${state.pingMs}ms` : "Synced";
+					const msTxt = state.pingMs ? `${state.pingMs}ms` : "Synced";
+					hud.statusText.textContent = state.p2p ? `P2P ${msTxt}` : msTxt;
 				} else if (state.wsConnected) {
 					hud.dot.className = "dot wait";
 					hud.statusText.textContent = state.role === "host" ? "Waiting" : "Joining";
@@ -1151,11 +1319,29 @@
 		setTimeout(() => r.remove(), 260);
 	}
 
-	function normCoords(e) {
+	let cachedCanvas = null;
+	let cachedRect = null;
+	let cachedRectAt = 0;
+	window.addEventListener("resize", () => { cachedRect = null; }, sig);
+
+	function getCanvasRect() {
+		const now = performance.now();
+		if (cachedCanvas && cachedCanvas.isConnected && cachedRect && now - cachedRectAt < 1500) {
+			return cachedRect;
+		}
 		const c = document.querySelector("canvas");
 		if (!c) return null;
 		const rect = c.getBoundingClientRect();
 		if (rect.width <= 0 || rect.height <= 0) return null;
+		cachedCanvas = c;
+		cachedRect = rect;
+		cachedRectAt = now;
+		return rect;
+	}
+
+	function normCoords(e) {
+		const rect = getCanvasRect();
+		if (!rect) return null;
 		const nx = (e.clientX - rect.left) / rect.width;
 		const ny = (e.clientY - rect.top) / rect.height;
 		if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
@@ -1165,7 +1351,7 @@
 	window.addEventListener("pointermove", (e) => {
 		if (remoteGuard) return;
 		const now = performance.now();
-		if (now - lastCursorAt < 33) return;
+		if (now - lastCursorAt < 22) return;
 		const pt = normCoords(e);
 		if (!pt) return;
 		lastCursorAt = now;
@@ -1192,15 +1378,22 @@
 		} catch {}
 	}, sigCap);
 
+	const FF2_PING_BASE = `${SERVER_URL}/pings`;
 	const FF2_PINGS = {
-		ping: { label: "Ping", color: "#6b9e78", svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="7" stroke="currentColor" stroke-width="2.4"/><path d="M16 4v5M16 23v5M4 16h5M23 16h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>` },
-		danger: { label: "Danger", color: "#ef4444", angle: -90, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M16 4.5 28 25.5H4L16 4.5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><path d="M16 12v6.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="22.3" r="1.6" fill="currentColor"/></svg>` },
-		omw: { label: "On My Way", color: "#38bdf8", angle: -18, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M6 16h18m0 0-6.5-6.5M24 16l-6.5 6.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 10.5 16.5 16 11 21.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>` },
-		bait: { label: "Bait", color: "#facc15", angle: 54, svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="19" cy="6.5" r="2.7" stroke="currentColor" stroke-width="2.4"/><path d="M19 9.5v10.2c0 3.7-2.8 6.5-6.3 6.5-3.4 0-6.2-2.7-6.2-6.2 0-1.9.7-3.6 2-5.1l2.8 2.8" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.9 7.8 19.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 11v7.8c0 2.5-1.8 4.6-4.2 5.1" stroke="#fef9c3" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/></svg>` },
-		assist: { label: "Assist Me", color: "#4ade80", angle: 126, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M9 26V6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M9 7h14l-3.2 4.8L23 16.5H9V7Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M6 26h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>` },
-		missing: { label: "Missing", color: "#f59e0b", angle: -162, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M10.5 11.4C10.5 8.2 13 6 16.2 6c3.3 0 5.6 2 5.6 4.8 0 2.1-1.1 3.5-3.2 4.7-1.7 1-2.5 1.8-2.5 3.6v.9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="16.1" cy="24.5" r="2.1" fill="currentColor"/></svg>` },
+		ping: { label: "Ping", color: "#38bdf8", file: "ping.png", sfx: "ping.ogg" },
+		danger: { label: "Danger", color: "#ef4444", angle: -90, file: "danger.png", sfx: "danger.ogg" },
+		omw: { label: "On My Way", color: "#38bdf8", angle: -18, file: "omw.png", sfx: "omw.ogg" },
+		bait: { label: "Bait", color: "#facc15", angle: 54, file: "bait.png", sfx: "bait.ogg" },
+		assist: { label: "Assist Me", color: "#4ade80", angle: 126, file: "assist.png", sfx: "assist.ogg" },
+		missing: { label: "Missing", color: "#facc15", angle: -162, file: "missing.png", sfx: "missing.ogg" },
 	};
 	const FF2_WKEYS = ["danger", "omw", "bait", "assist", "missing"];
+	const ff2PingUrl = (file) => `${FF2_PING_BASE}/${file}?v=${MOD_VERSION}`;
+	const ff2Sfx = {};
+	for (const k of Object.keys(FF2_PINGS)) {
+		try { const im = new Image(); im.src = ff2PingUrl(FF2_PINGS[k].file); } catch {}
+		try { const a = new Audio(ff2PingUrl(FF2_PINGS[k].sfx)); a.preload = "auto"; a.volume = 0.36; ff2Sfx[k] = a; } catch {}
+	}
 	let ff2Wheel = null;
 
 	function ensureFarmWheel() {
@@ -1213,10 +1406,11 @@
 			<style>
 				* { box-sizing: border-box; font-family: system-ui,-apple-system,sans-serif; }
 				.wheel { position:fixed; width:216px; height:216px; margin-left:-108px; margin-top:-108px; border-radius:50%; background:rgba(20,20,22,0.92); border:1px solid rgba(237,237,237,0.18); box-shadow:0 16px 40px rgba(0,0,0,0.65); }
-				.wslice { position:absolute; width:56px; height:56px; margin-left:-28px; margin-top:-28px; border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:var(--scolor); opacity:0.72; transform:scale(0.94); transition:transform 90ms,opacity 90ms; }
-				.wslice svg { width:28px; height:28px; display:block; }
+				.wslice { position:absolute; width:62px; height:62px; margin-left:-31px; margin-top:-31px; border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:var(--scolor); opacity:0.78; transform:scale(0.94); transition:transform 90ms,opacity 90ms; }
+				.wslice img { width:34px; height:34px; object-fit:contain; display:block; filter:drop-shadow(0 2px 6px rgba(0,0,0,0.75)); }
 				.wslice span { font-size:9.5px; font-weight:600; color:#a1a1a6; white-space:nowrap; }
-				.wslice.active { opacity:1; transform:scale(1.14); background:rgba(255,255,255,0.07); }
+				.wslice.active { opacity:1; transform:scale(1.16); background:rgba(255,255,255,0.09); }
+				.wslice.active img { filter:drop-shadow(0 2px 8px rgba(0,0,0,0.85)) drop-shadow(0 0 8px var(--scolor)); }
 				.wslice.active span { color:#ededed; }
 				.wcenter { position:absolute; left:50%; top:50%; width:58px; height:58px; margin-left:-29px; margin-top:-29px; border-radius:50%; background:#19191b; border:1.5px solid rgba(237,237,237,0.2); display:flex; align-items:center; justify-content:center; text-align:center; font-size:10px; font-weight:600; color:#ededed; }
 				[hidden] { display:none !important; }
@@ -1228,7 +1422,7 @@
 				${FF2_WKEYS.map((k) => {
 					const m = FF2_PINGS[k];
 					const r = (m.angle * Math.PI) / 180;
-					return `<div class="wslice" data-kind="${k}" style="left:${Math.round(108 + Math.cos(r) * 72)}px;top:${Math.round(108 + Math.sin(r) * 72)}px;--scolor:${m.color}">${m.svg}<span>${m.label}</span></div>`;
+					return `<div class="wslice" data-kind="${k}" style="left:${Math.round(108 + Math.cos(r) * 72)}px;top:${Math.round(108 + Math.sin(r) * 72)}px;--scolor:${m.color}"><img src="${ff2PingUrl(m.file)}" alt="${m.label}" draggable="false" /><span>${m.label}</span></div>`;
 				}).join("")}
 				<div class="wcenter" id="wcenter">Ping</div>
 			</div>
@@ -1246,18 +1440,20 @@
 	}
 
 	function showFarmPing(x, y, who, pkind) {
-		const meta = FF2_PINGS[pkind] || FF2_PINGS.ping;
-		const color = pkind && pkind !== "ping" ? meta.color : "#6b9e78";
+		const k = FF2_PINGS[pkind] ? pkind : "ping";
+		const meta = FF2_PINGS[k];
+		const color = k !== "ping" ? meta.color : "#6b9e78";
 		const wrap = document.createElement("div");
 		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);`;
 		wrap.innerHTML = `
-			<div style="position:absolute;left:-32px;top:-32px;width:64px;height:64px;border-radius:50%;border:2px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.35);opacity:0.95;" data-ring="1"></div>
-			<div style="position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:rgba(20,20,22,0.92);border:2px solid ${color};color:${color};display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,0.55);"><span style="width:22px;height:22px;display:block;">${meta.svg}</span></div>
+			<div style="position:absolute;left:-38px;top:-38px;width:76px;height:76px;border-radius:50%;border:2.5px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.35);opacity:0.95;" data-ring="1"></div>
+			<div style="position:absolute;left:-24px;top:-24px;width:48px;height:48px;border-radius:50%;background:radial-gradient(circle,rgba(16,16,20,0.72) 0%,rgba(16,16,20,0.22) 65%,transparent 100%);display:flex;align-items:center;justify-content:center;"><img src="${ff2PingUrl(meta.file)}" alt="" draggable="false" style="width:42px;height:42px;object-fit:contain;display:block;filter:drop-shadow(0 3px 10px rgba(0,0,0,0.75)) drop-shadow(0 0 6px ${color});" /></div>
 		`;
 		document.body.appendChild(wrap);
+		if (ff2Sfx[k]) { try { const n = ff2Sfx[k].cloneNode(); n.volume = 0.36; n.play().catch(() => {}); } catch {} }
 		requestAnimationFrame(() => {
 			const r = wrap.querySelector("[data-ring]");
-			if (r) { r.style.transform = "scale(1.5)"; r.style.opacity = "0"; }
+			if (r) { r.style.transform = "scale(1.55)"; r.style.opacity = "0"; }
 		});
 		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 2300);
 		setTimeout(() => wrap.remove(), 2700);

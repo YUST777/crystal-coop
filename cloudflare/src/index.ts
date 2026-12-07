@@ -89,27 +89,34 @@ export class SignalingRoom extends DurableObject {
 	}
 
 	webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-		if (typeof message !== "string") return;
+		const tags = this.ctx.getTags(ws);
+		const role = tags[0] === "host" ? "host" : "guest";
+		const targetRole: Role = role === "host" ? "guest" : "host";
 
-		let parsed: { type?: string; ts?: number };
-		try {
-			parsed = JSON.parse(message) as { type?: string; ts?: number };
-		} catch {
-			return;
-		}
-
-		if (parsed.type === "ping") {
-			try {
-				ws.send(JSON.stringify({ type: "pong", ts: parsed.ts ?? Date.now() }));
-			} catch {
-				// Ignore
+		// Zero-copy binary relay path
+		if (typeof message !== "string") {
+			for (const peer of this.ctx.getWebSockets(targetRole)) {
+				try {
+					peer.send(message);
+				} catch {
+					// Ignore closed sockets
+				}
 			}
 			return;
 		}
 
-		const tags = this.ctx.getTags(ws);
-		const role = tags[0] === "host" ? "host" : "guest";
-		const targetRole: Role = role === "host" ? "guest" : "host";
+		// Fast-path ping check without parsing large world frames when unnecessary
+		if (message.charCodeAt(0) === 123 && message.length < 96 && message.includes('"ping"')) {
+			try {
+				const parsed = JSON.parse(message) as { type?: string; ts?: number };
+				if (parsed.type === "ping") {
+					ws.send(JSON.stringify({ type: "pong", ts: parsed.ts ?? Date.now() }));
+					return;
+				}
+			} catch {
+				return;
+			}
+		}
 
 		for (const peer of this.ctx.getWebSockets(targetRole)) {
 			try {
@@ -159,7 +166,7 @@ export default {
 
 		if (url.pathname === "/api/health") {
 			return Response.json(
-				{ ok: true, service: "crystal-coop", version: "3.6.0" },
+				{ ok: true, service: "crystal-coop", version: "3.7.0" },
 				{ headers: CORS_HEADERS },
 			);
 		}

@@ -48,7 +48,7 @@
 	}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.6.0";
+	const MOD_VERSION = "3.7.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -58,6 +58,7 @@
 		autoRemap: true,
 		peerOnline: false,
 		wsConnected: false,
+		p2p: false,
 		pingMs: null,
 		minimized: false,
 		updateTag: window.__CC_PENDING_UPDATE__ || null,
@@ -100,23 +101,55 @@
 	}
 
 	let ws = null;
+	let pc = null;
+	let dcFast = null;
+	let dcRel = null;
+	let rtcRetryTimer = null;
+	let pendingIce = [];
 	let pingTimer = null;
+	let wsKeepaliveTimer = null;
 	let reconnectTimer = null;
 	let pollTimeout = null;
 	let pollInterval = null;
 	let hookPoll = null;
 	let lastWorldSentAt = 0;
 	let worldTickCount = 0;
+	let worldSeq = 0;
+	let lastWorldSeq = 0;
+	let inSeq = 0;
+	let lastRemoteInSeq = 0;
+	let forceWorldFlush = false;
+	let emaPingMs = 0;
 	let mechProtoHooked = false;
 	let remoteMechState = null;
 	let hostRunId = 0;
 	let lastHostLevelObj = null;
 	let guestRunId = 0;
+	let cachedDynLvl = null;
+	let cachedDynCount = -1;
+	let cachedDynBodies = [];
+	let cachedMechLvl = null;
+	let cachedMechEntries = [];
+	let lastDynSnap = null;
+	let lastMechSnap = null;
+	let tmpPosVec = null;
+	let tmpVelVec = null;
 	const chatHistory = [];
 
 	function resetSyncTrackers() {
 		remoteMechState = null;
 		worldTickCount = 0;
+		worldSeq = 0;
+		lastWorldSeq = 0;
+		lastRemoteInSeq = 0;
+		forceWorldFlush = false;
+		cachedDynLvl = null;
+		cachedDynCount = -1;
+		cachedDynBodies = [];
+		cachedMechLvl = null;
+		cachedMechEntries = [];
+		lastDynSnap = null;
+		lastMechSnap = null;
 	}
 
 	function parseSemver(v) {
@@ -255,10 +288,200 @@
 		return out;
 	}
 
-	function sendNet(obj) {
+	const RTC_CFG = {
+		iceServers: [
+			{ urls: "stun:stun.cloudflare.com:3478" },
+			{ urls: "stun:stun.l.google.com:19302" },
+			{ urls: "stun:stun1.l.google.com:19302" },
+		],
+		bundlePolicy: "max-bundle",
+	};
+
+	function isP2pOpen() {
+		return Boolean(dcFast && dcFast.readyState === "open");
+	}
+
+	function sendWs(obj) {
 		if (ws && ws.readyState === WebSocket.OPEN) {
 			ws.send(JSON.stringify(obj));
 		}
+	}
+
+	function sendFast(obj) {
+		const raw = JSON.stringify(obj);
+		if (dcFast && dcFast.readyState === "open") {
+			try {
+				if (dcFast.bufferedAmount < 65536) {
+					dcFast.send(raw);
+					return;
+				}
+			} catch {}
+		}
+		if (ws && ws.readyState === WebSocket.OPEN) {
+			ws.send(raw);
+		}
+	}
+
+	function sendNet(obj) {
+		const raw = JSON.stringify(obj);
+		if (dcRel && dcRel.readyState === "open") {
+			try {
+				dcRel.send(raw);
+				return;
+			} catch {}
+		}
+		if (ws && ws.readyState === WebSocket.OPEN) {
+			ws.send(raw);
+		}
+	}
+
+	function sendInput(obj) {
+		const raw = JSON.stringify(obj);
+		let sent = false;
+		if (dcFast && dcFast.readyState === "open") {
+			try {
+				dcFast.send(raw);
+				sent = true;
+			} catch {}
+		}
+		if (dcRel && dcRel.readyState === "open") {
+			try {
+				dcRel.send(raw);
+				sent = true;
+			} catch {}
+		}
+		if (!sent && ws && ws.readyState === WebSocket.OPEN) {
+			ws.send(raw);
+		}
+	}
+
+	function closeRtc() {
+		clearTimeout(rtcRetryTimer);
+		rtcRetryTimer = null;
+		pendingIce = [];
+		if (dcFast) {
+			try { dcFast.onopen = dcFast.onclose = dcFast.onmessage = null; dcFast.close(); } catch {}
+			dcFast = null;
+		}
+		if (dcRel) {
+			try { dcRel.onopen = dcRel.onclose = dcRel.onmessage = null; dcRel.close(); } catch {}
+			dcRel = null;
+		}
+		if (pc) {
+			try { pc.onicecandidate = pc.ondatachannel = pc.oniceconnectionstatechange = null; pc.close(); } catch {}
+			pc = null;
+		}
+		if (state.p2p) {
+			state.p2p = false;
+			updateHud();
+		}
+	}
+
+	function attachDc(ch, isFast) {
+		if (isFast) dcFast = ch;
+		else dcRel = ch;
+		ch.onopen = () => {
+			if (isP2pOpen() && !state.p2p) {
+				state.p2p = true;
+				sendFast({ type: "p2p-ping", ts: performance.now() });
+				updateHud();
+			}
+		};
+		ch.onclose = () => {
+			if (isFast) dcFast = null;
+			else dcRel = null;
+			if (!isP2pOpen() && state.p2p) {
+				state.p2p = false;
+				updateHud();
+			}
+		};
+		ch.onmessage = (ev) => {
+			if (typeof ev.data === "string") handlePeerPacket(ev.data);
+		};
+	}
+
+	function createPeerConnection() {
+		closeRtc();
+		if (typeof RTCPeerConnection !== "function") return null;
+		const conn = new RTCPeerConnection(RTC_CFG);
+		pc = conn;
+		conn.onicecandidate = (ev) => {
+			if (ev.candidate) sendWs({ type: "rtc-ice", c: ev.candidate });
+		};
+		conn.ondatachannel = (ev) => {
+			const ch = ev.channel;
+			attachDc(ch, ch.label === "fast");
+		};
+		conn.oniceconnectionstatechange = () => {
+			if (pc !== conn) return;
+			const st = conn.iceConnectionState;
+			if (st === "failed" || st === "closed") {
+				closeRtc();
+				if (state.role === "host" && state.peerOnline) {
+					rtcRetryTimer = setTimeout(() => {
+						if (state.role === "host" && state.peerOnline && !pc) startRtcHost();
+					}, 2500);
+				}
+			}
+		};
+		return conn;
+	}
+
+	async function startRtcHost() {
+		if (state.role !== "host" || !state.peerOnline) return;
+		const conn = createPeerConnection();
+		if (!conn) return;
+		try {
+			attachDc(conn.createDataChannel("fast", { ordered: false, maxRetransmits: 0 }), true);
+			attachDc(conn.createDataChannel("rel", { ordered: true }), false);
+			const offer = await conn.createOffer();
+			if (pc !== conn) return;
+			await conn.setLocalDescription(offer);
+			sendWs({ type: "rtc-offer", sdp: conn.localDescription });
+		} catch {
+			closeRtc();
+		}
+	}
+
+	async function handleRtcOffer(sdp) {
+		if (state.role !== "guest") return;
+		const conn = createPeerConnection();
+		if (!conn) return;
+		try {
+			await conn.setRemoteDescription(new RTCSessionDescription(sdp));
+			for (const c of pendingIce) {
+				try { await conn.addIceCandidate(new RTCIceCandidate(c)); } catch {}
+			}
+			pendingIce = [];
+			const answer = await conn.createAnswer();
+			if (pc !== conn) return;
+			await conn.setLocalDescription(answer);
+			sendWs({ type: "rtc-answer", sdp: conn.localDescription });
+		} catch {
+			closeRtc();
+		}
+	}
+
+	async function handleRtcAnswer(sdp) {
+		if (!pc || pc.signalingState !== "have-local-offer") return;
+		try {
+			await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+			for (const c of pendingIce) {
+				try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch {}
+			}
+			pendingIce = [];
+		} catch {}
+	}
+
+	async function handleRtcIce(c) {
+		if (!c) return;
+		if (!pc || !pc.remoteDescription) {
+			if (pendingIce.length < 48) pendingIce.push(c);
+			return;
+		}
+		try {
+			await pc.addIceCandidate(new RTCIceCandidate(c));
+		} catch {}
 	}
 
 	function postIpc(msg) {
@@ -305,8 +528,12 @@
 	}
 
 	function getDynamicBodies(lvl) {
+		if (!lvl || !lvl.m_world) return [];
+		const cnt = typeof lvl.m_world.GetBodyCount === "function" ? lvl.m_world.GetBodyCount() : -1;
+		if (lvl === cachedDynLvl && cnt === cachedDynCount && cachedDynBodies.length >= 0) {
+			return cachedDynBodies;
+		}
 		const out = [];
-		if (!lvl || !lvl.m_world) return out;
 		for (let b = lvl.m_world.m_bodyList; b; b = b.m_next) {
 			if (b === lvl.pers1 || b === lvl.pers2) continue;
 			try {
@@ -316,6 +543,23 @@
 			}
 			out.push(b);
 		}
+		cachedDynLvl = lvl;
+		cachedDynCount = cnt;
+		cachedDynBodies = out;
+		return out;
+	}
+
+	function getMechEntries(lvl) {
+		if (!lvl || !lvl.myMechanisms) return [];
+		if (lvl === cachedMechLvl) return cachedMechEntries;
+		const out = [];
+		for (const k of Object.keys(lvl.myMechanisms)) {
+			const m = lvl.myMechanisms[k];
+			if (!m) continue;
+			out.push([String(m._index !== undefined ? m._index : k), m]);
+		}
+		cachedMechLvl = lvl;
+		cachedMechEntries = out;
 		return out;
 	}
 
@@ -339,15 +583,30 @@
 		const angDiff = Math.abs(targetAng - curAng);
 
 		if (dist > snapDist || angDiff > 0.55) {
-			body.SetXForm(new NS.Box2D.Common.Math.b2Vec2(px, py), targetAng);
-			body.SetLinearVelocity(new NS.Box2D.Common.Math.b2Vec2(tvx, tvy));
+			if (!tmpPosVec) {
+				const V = NS.Box2D.Common.Math.b2Vec2;
+				tmpPosVec = new V(0, 0);
+				tmpVelVec = new V(0, 0);
+			}
+			tmpPosVec.x = px;
+			tmpPosVec.y = py;
+			tmpVelVec.x = tvx;
+			tmpVelVec.y = tvy;
+			body.SetXForm(tmpPosVec, targetAng);
+			body.SetLinearVelocity(tmpVelVec);
 			body.WakeUp();
 		} else if (dist > blendDist || angDiff > 0.06) {
-			body.SetXForm(
-				new NS.Box2D.Common.Math.b2Vec2(pos.x + dx * blendFactor, pos.y + dy * blendFactor),
-				curAng + (targetAng - curAng) * blendFactor,
-			);
-			body.SetLinearVelocity(new NS.Box2D.Common.Math.b2Vec2(tvx, tvy));
+			if (!tmpPosVec) {
+				const V = NS.Box2D.Common.Math.b2Vec2;
+				tmpPosVec = new V(0, 0);
+				tmpVelVec = new V(0, 0);
+			}
+			tmpPosVec.x = pos.x + dx * blendFactor;
+			tmpPosVec.y = pos.y + dy * blendFactor;
+			tmpVelVec.x = tvx;
+			tmpVelVec.y = tvy;
+			body.SetXForm(tmpPosVec, curAng + (targetAng - curAng) * blendFactor);
+			body.SetLinearVelocity(tmpVelVec);
 			body.WakeUp();
 		}
 	}
@@ -511,7 +770,7 @@
 			mine.r = r;
 			mine.u = u;
 			if (state.role && state.peerOnline) {
-				sendNet({ type: "in", p: myNum, l, r, u });
+				sendInput({ type: "in", s: ++inSeq, p: myNum, l, r, u });
 			}
 		}
 	}
@@ -696,42 +955,75 @@
 						});
 					}
 					const now = performance.now();
-					// 30 Hz authoritative Host world broadcast (~33ms)
-					if (now - lastWorldSentAt >= 33) {
+					// 45 Hz over direct P2P UDP (~22ms), 30 Hz over WS relay (~33ms), plus instant flush on remote input change
+					const syncMs = isP2pOpen() ? 22 : 33;
+					if (forceWorldFlush || now - lastWorldSentAt >= syncMs) {
+						forceWorldFlush = false;
 						lastWorldSentAt = now;
 						worldTickCount++;
-						const includeSleeping = worldTickCount % 3 === 0;
+						const keyframe = worldTickCount % 30 === 1;
 						const dyn = [];
 						const bodies = getDynamicBodies(this);
+						if (!lastDynSnap || lastDynSnap.length !== bodies.length) {
+							lastDynSnap = new Array(bodies.length);
+						}
 						for (let i = 0; i < bodies.length; i++) {
 							const b = bodies[i];
-							if (!includeSleeping && b.IsSleeping && b.IsSleeping()) continue;
 							const pos = b.GetPosition();
 							const vel = b.GetLinearVelocity();
-							dyn.push([i, r3(pos.x), r3(pos.y), r3(vel.x), r3(vel.y), r3(b.GetAngle())]);
-						}
-						const mech = [];
-						if (this.myMechanisms) {
-							for (const k of Object.keys(this.myMechanisms)) {
-								const m = this.myMechanisms[k];
-								if (!m) continue;
-								mech.push([
-									String(m._index !== undefined ? m._index : k),
-									m.outputActive ? 1 : 0,
-									m.timedActive ? 1 : 0,
-									r3(m._value || 0),
-								]);
+							const ang = b.GetAngle();
+							const x = r3(pos.x);
+							const y = r3(pos.y);
+							const vx = r3(vel.x);
+							const vy = r3(vel.y);
+							const a = r3(ang);
+							const prev = lastDynSnap[i];
+							const moved =
+								!prev ||
+								Math.abs(x - prev[0]) > 0.004 ||
+								Math.abs(y - prev[1]) > 0.004 ||
+								Math.abs(a - prev[2]) > 0.006 ||
+								Math.abs(vx) > 0.02 ||
+								Math.abs(vy) > 0.02;
+							if (keyframe || moved) {
+								lastDynSnap[i] = [x, y, a];
+								dyn.push([i, x, y, vx, vy, a]);
 							}
 						}
-						sendNet({
+						const mech = [];
+						const entries = getMechEntries(this);
+						if (!lastMechSnap || lastMechSnap.length !== entries.length) {
+							lastMechSnap = new Array(entries.length);
+						}
+						let mechChanged = keyframe;
+						for (let i = 0; i < entries.length; i++) {
+							const m = entries[i][1];
+							const act = m.outputActive ? 1 : 0;
+							const tmd = m.timedActive ? 1 : 0;
+							const val = r3(m._value || 0);
+							const prev = lastMechSnap[i];
+							if (!prev || prev[0] !== act || prev[1] !== tmd || prev[2] !== val) {
+								mechChanged = true;
+								lastMechSnap[i] = [act, tmd, val];
+							}
+						}
+						if (mechChanged) {
+							for (let i = 0; i < entries.length; i++) {
+								const p = lastMechSnap[i];
+								mech.push([entries[i][0], p[0], p[1], p[2]]);
+							}
+						}
+						const pkt = {
 							type: "world",
+							s: ++worldSeq,
 							lvl: liveGame ? +liveGame.cur_lev : 0,
 							run: hostRunId,
 							p1: readBodyVec(this.pers1),
 							p2: readBodyVec(this.pers2),
-							dyn,
-							mech,
-						});
+						};
+						if (dyn.length) pkt.dyn = dyn;
+						if (mech.length) pkt.mech = mech;
+						sendFast(pkt);
 					}
 				}
 				return result;
@@ -791,13 +1083,16 @@
 		recomputeLocalInput();
 	}, sig);
 
-	// ---------- WebSocket Room ----------
+	// ---------- WebSocket Signaling + WebRTC P2P Room ----------
 
 	function disconnectRoom() {
 		clearTimeout(reconnectTimer);
 		clearInterval(pingTimer);
+		clearInterval(wsKeepaliveTimer);
 		reconnectTimer = null;
 		pingTimer = null;
+		wsKeepaliveTimer = null;
+		closeRtc();
 		if (ws) {
 			try {
 				ws.onclose = null;
@@ -809,7 +1104,9 @@
 		state.roomCode = null;
 		state.peerOnline = false;
 		state.wsConnected = false;
+		state.p2p = false;
 		state.pingMs = null;
+		emaPingMs = 0;
 		state.chatOpen = false;
 		state.unreadChat = 0;
 		hostRunId = 0;
@@ -819,6 +1116,227 @@
 		resetSyncTrackers();
 		updateHud();
 		renderChatVisibility();
+	}
+
+	function recordRtt(raw) {
+		const clamped = Math.max(1, Math.min(2000, raw));
+		emaPingMs = emaPingMs ? emaPingMs * 0.72 + clamped * 0.28 : clamped;
+		const rounded = Math.round(emaPingMs);
+		if (state.pingMs !== rounded) {
+			state.pingMs = rounded;
+			updateHud();
+		}
+	}
+
+	function handlePeerPacket(rawData) {
+		let msg;
+		try {
+			msg = JSON.parse(rawData);
+		} catch {
+			return;
+		}
+
+		if (msg.type === "pong" && typeof msg.ts === "number") {
+			if (!isP2pOpen()) recordRtt(performance.now() - msg.ts);
+			return;
+		}
+		if (msg.type === "p2p-ping" && typeof msg.ts === "number") {
+			sendFast({ type: "p2p-pong", ts: msg.ts });
+			return;
+		}
+		if (msg.type === "p2p-pong" && typeof msg.ts === "number") {
+			recordRtt(performance.now() - msg.ts);
+			return;
+		}
+		if (msg.type === "rtc-offer" && msg.sdp) {
+			handleRtcOffer(msg.sdp);
+			return;
+		}
+		if (msg.type === "rtc-answer" && msg.sdp) {
+			handleRtcAnswer(msg.sdp);
+			return;
+		}
+		if (msg.type === "rtc-ice" && msg.c) {
+			handleRtcIce(msg.c);
+			return;
+		}
+		if (msg.type === "welcome") {
+			state.peerOnline = Boolean(msg.peerPresent);
+			if (state.role === "host" && state.peerOnline) {
+				onPeerConnectedAsHost();
+				startRtcHost();
+			}
+			updateHud();
+			return;
+		}
+		if (msg.type === "peer-joined") {
+			state.peerOnline = true;
+			if (state.role === "host") {
+				onPeerConnectedAsHost();
+				startRtcHost();
+			}
+			updateHud();
+			return;
+		}
+		if (msg.type === "peer-left") {
+			state.peerOnline = false;
+			closeRtc();
+			const rem = remoteInputObj();
+			rem.l = rem.r = rem.u = 0;
+			updateHud();
+			return;
+		}
+		if (msg.type === "role-config" && msg.hostChar) {
+			state.hostChar = msg.hostChar === "watergirl" ? "watergirl" : "fireboy";
+			resetInputs();
+			updateHud();
+			return;
+		}
+		if (msg.type === "in") {
+			if (typeof msg.s === "number") {
+				if (msg.s <= lastRemoteInSeq) return;
+				lastRemoteInSeq = msg.s;
+			}
+			const target = msg.p === 1 ? p1Input : p2Input;
+			if (msg.p !== myPlayerNum()) {
+				const nl = msg.l ? 1 : 0;
+				const nr = msg.r ? 1 : 0;
+				const nu = msg.u ? 1 : 0;
+				if (target.l !== nl || target.r !== nr || target.u !== nu) {
+					target.l = nl;
+					target.r = nr;
+					target.u = nu;
+					if (state.role === "host") forceWorldFlush = true;
+				}
+			}
+			return;
+		}
+		if (msg.type === "chat" && typeof msg.text === "string") {
+			appendChatMessage(msg.who || "Friend", msg.text, false);
+			return;
+		}
+		if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
+			showMapPing(msg.nx, msg.ny, msg.who || "Friend", msg.kind || "ping");
+			return;
+		}
+		if (msg.type === "cmd") {
+			if (msg.action === "start" && msg.level) {
+				if (
+					typeof msg.run === "number" &&
+					msg.run > 0 &&
+					msg.run === guestRunId &&
+					liveLevel &&
+					liveGame &&
+					+liveGame.cur_lev === +msg.level
+				) {
+					return;
+				}
+				if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
+				forceStartLevel(msg.level);
+			} else if (msg.action === "retry") {
+				if (typeof msg.run === "number" && msg.run > 0) {
+					if (msg.run === guestRunId && liveLevel && +liveGame?.cur_lev === +msg.level) return;
+					guestRunId = msg.run;
+				}
+				if (msg.level && msg.level > 0) forceStartLevel(msg.level);
+				else forceRetry();
+			} else if (msg.action === "menu") {
+				guestRunId = 0;
+				forceReturnMenu();
+			} else if (msg.action === "gameover") {
+				forceGameOver();
+			} else if (msg.action === "pause" && liveLevel) {
+				liveLevel.pause = Boolean(msg.paused);
+				updateHud();
+			}
+			return;
+		}
+
+		// Backwards-compatible: ignore remote positions from older Guest clients
+		if (msg.type === "me" && state.role === "host") {
+			const target = msg.p === 1 ? p1Input : p2Input;
+			if (msg.p !== myPlayerNum()) {
+				target.l = msg.l ? 1 : 0;
+				target.r = msg.r ? 1 : 0;
+				target.u = msg.u ? 1 : 0;
+			}
+			return;
+		}
+
+		// Instant Host-authoritative portal teleport snap on Guest
+		if (msg.type === "tp" && state.role === "guest" && liveLevel && Array.isArray(msg.v)) {
+			const body = msg.p === 1 ? liveLevel.pers1 : liveLevel.pers2;
+			if (body) {
+				applyBodySync(body, msg.v[0], msg.v[1], msg.v[2], msg.v[3], null, 0.01, 0.01, 1.0, 0);
+				clearStuckPortalMask(liveLevel, body, true);
+			}
+			return;
+		}
+
+		if (msg.type === "world" && state.role === "guest") {
+			if (typeof msg.s === "number") {
+				if (msg.s <= lastWorldSeq) return;
+				lastWorldSeq = msg.s;
+			}
+			discoverLiveGame();
+			const runChanged = typeof msg.run === "number" && msg.run > 0 && msg.run !== guestRunId;
+			if (msg.lvl > 0 && (runChanged || !liveLevel || !liveGame || +liveGame.cur_lev !== +msg.lvl)) {
+				if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
+				forceStartLevel(msg.lvl);
+				return;
+			}
+			if (!liveLevel) return;
+			ensureMechanismHook(liveLevel);
+
+			if (Array.isArray(msg.mech)) {
+				const nextMech = {};
+				for (let i = 0; i < msg.mech.length; i++) {
+					const item = msg.mech[i];
+					nextMech[String(item[0])] = {
+						active: Boolean(item[1]),
+						timed: Boolean(item[2]),
+						val: typeof item[3] === "number" ? item[3] : 0,
+					};
+				}
+				remoteMechState = nextMech;
+			}
+
+			const halfRttSec = Math.min(0.11, ((emaPingMs || state.pingMs || 28) * 0.5) / 1000);
+			const myNum = myPlayerNum();
+
+			// Client-side prediction reconciliation:
+			// - Guest's OWN character uses gentle deadband + prediction so movement feels 0ms local!
+			// - Host's character & crates use smooth velocity-blended interpolation.
+			if (Array.isArray(msg.p1)) {
+				const np = isNearAnyPortal(liveLevel, msg.p1[0], msg.p1[1], 2.2);
+				if (myNum === 1 && !np) {
+					applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 1.35, 0.14, 0.26, Math.min(0.09, halfRttSec));
+				} else {
+					applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, np ? 0.55 : 1.05, 0.04, np ? 0.72 : 0.50, np ? 0 : Math.min(0.06, halfRttSec));
+				}
+				clearStuckPortalMask(liveLevel, liveLevel.pers1, false);
+			}
+			if (Array.isArray(msg.p2)) {
+				const np = isNearAnyPortal(liveLevel, msg.p2[0], msg.p2[1], 2.2);
+				if (myNum === 2 && !np) {
+					applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 1.35, 0.14, 0.26, Math.min(0.09, halfRttSec));
+				} else {
+					applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, np ? 0.55 : 1.05, 0.04, np ? 0.72 : 0.50, np ? 0 : Math.min(0.06, halfRttSec));
+				}
+				clearStuckPortalMask(liveLevel, liveLevel.pers2, false);
+			}
+			if (Array.isArray(msg.dyn)) {
+				const bodies = getDynamicBodies(liveLevel);
+				const dynLead = Math.min(0.05, halfRttSec);
+				for (let i = 0; i < msg.dyn.length; i++) {
+					const item = msg.dyn[i];
+					const b = bodies[item[0]];
+					if (b) {
+						applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.72, 0.04, 0.55, dynLead);
+					}
+				}
+			}
+		}
 	}
 
 	function connectRoom(role, rawCode, opts) {
@@ -852,174 +1370,31 @@
 		ws.onopen = () => {
 			state.wsConnected = true;
 			updateHud();
+			sendWs({ type: "ping", ts: performance.now() });
 			pingTimer = setInterval(() => {
-				sendNet({ type: "ping", ts: performance.now() });
-			}, 2500);
+				if (isP2pOpen()) {
+					sendFast({ type: "p2p-ping", ts: performance.now() });
+				} else {
+					sendWs({ type: "ping", ts: performance.now() });
+				}
+			}, 1500);
+			wsKeepaliveTimer = setInterval(() => {
+				if (isP2pOpen()) sendWs({ type: "ping", ts: performance.now() });
+			}, 12000);
 		};
 
 		ws.onmessage = (ev) => {
-			let msg;
-			try {
-				msg = JSON.parse(ev.data);
-			} catch {
-				return;
-			}
-
-			if (msg.type === "pong" && typeof msg.ts === "number") {
-				state.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
-				updateHud();
-				return;
-			}
-			if (msg.type === "welcome") {
-				state.peerOnline = Boolean(msg.peerPresent);
-				if (state.role === "host" && state.peerOnline) onPeerConnectedAsHost();
-				updateHud();
-				return;
-			}
-			if (msg.type === "peer-joined") {
-				state.peerOnline = true;
-				if (state.role === "host") onPeerConnectedAsHost();
-				updateHud();
-				return;
-			}
-			if (msg.type === "peer-left") {
-				state.peerOnline = false;
-				const rem = remoteInputObj();
-				rem.l = rem.r = rem.u = 0;
-				updateHud();
-				return;
-			}
-			if (msg.type === "role-config" && msg.hostChar) {
-				state.hostChar = msg.hostChar === "watergirl" ? "watergirl" : "fireboy";
-				resetInputs();
-				updateHud();
-				return;
-			}
-			if (msg.type === "in") {
-				const target = msg.p === 1 ? p1Input : p2Input;
-				if (msg.p !== myPlayerNum()) {
-					target.l = msg.l ? 1 : 0;
-					target.r = msg.r ? 1 : 0;
-					target.u = msg.u ? 1 : 0;
-				}
-				return;
-			}
-			if (msg.type === "chat" && typeof msg.text === "string") {
-				appendChatMessage(msg.who || "Friend", msg.text, false);
-				return;
-			}
-			if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
-				showMapPing(msg.nx, msg.ny, msg.who || "Friend", msg.kind || "ping");
-				return;
-			}
-			if (msg.type === "cmd") {
-				if (msg.action === "start" && msg.level) {
-					if (
-						typeof msg.run === "number" &&
-						msg.run > 0 &&
-						msg.run === guestRunId &&
-						liveLevel &&
-						liveGame &&
-						+liveGame.cur_lev === +msg.level
-					) {
-						return;
-					}
-					if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
-					forceStartLevel(msg.level);
-				} else if (msg.action === "retry") {
-					if (typeof msg.run === "number" && msg.run > 0) {
-						if (msg.run === guestRunId && liveLevel && +liveGame?.cur_lev === +msg.level) return;
-						guestRunId = msg.run;
-					}
-					if (msg.level && msg.level > 0) forceStartLevel(msg.level);
-					else forceRetry();
-				} else if (msg.action === "menu") {
-					guestRunId = 0;
-					forceReturnMenu();
-				} else if (msg.action === "gameover") {
-					forceGameOver();
-				} else if (msg.action === "pause" && liveLevel) {
-					liveLevel.pause = Boolean(msg.paused);
-					updateHud();
-				}
-				return;
-			}
-
-			const leadSec = Math.min(0.05, (state.pingMs || 24) / 2000);
-
-			// Backwards-compatible: if an older Guest client still sends "me", Host reads ONLY its inputs
-			// and NEVER lets Guest overwrite Host's authoritative physics positions.
-			if (msg.type === "me" && state.role === "host") {
-				const target = msg.p === 1 ? p1Input : p2Input;
-				if (msg.p !== myPlayerNum()) {
-					target.l = msg.l ? 1 : 0;
-					target.r = msg.r ? 1 : 0;
-					target.u = msg.u ? 1 : 0;
-				}
-				return;
-			}
-
-			// Instant Host-authoritative portal teleport snap on Guest
-			if (msg.type === "tp" && state.role === "guest" && liveLevel && Array.isArray(msg.v)) {
-				const body = msg.p === 1 ? liveLevel.pers1 : liveLevel.pers2;
-				if (body) {
-					applyBodySync(body, msg.v[0], msg.v[1], msg.v[2], msg.v[3], null, 0.01, 0.01, 1.0, 0);
-					clearStuckPortalMask(liveLevel, body, true);
-				}
-				return;
-			}
-
-			if (msg.type === "world" && state.role === "guest") {
-				discoverLiveGame();
-				const runChanged = typeof msg.run === "number" && msg.run > 0 && msg.run !== guestRunId;
-				if (msg.lvl > 0 && (runChanged || !liveLevel || !liveGame || +liveGame.cur_lev !== +msg.lvl)) {
-					if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
-					forceStartLevel(msg.lvl);
-					return;
-				}
-				if (!liveLevel) return;
-				ensureMechanismHook(liveLevel);
-
-				if (Array.isArray(msg.mech)) {
-					const nextMech = {};
-					for (const item of msg.mech) {
-						nextMech[String(item[0])] = {
-							active: Boolean(item[1]),
-							timed: Boolean(item[2]),
-							val: typeof item[3] === "number" ? item[3] : 0,
-						};
-					}
-					remoteMechState = nextMech;
-				}
-
-				// 100% Host-authoritative: Guest smoothly mirrors BOTH players & all bodies from Host.
-				if (Array.isArray(msg.p1)) {
-					const np = isNearAnyPortal(liveLevel, msg.p1[0], msg.p1[1], 2.2);
-					applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.9, 0.06, 0.6, np ? 0 : leadSec);
-					clearStuckPortalMask(liveLevel, liveLevel.pers1, false);
-				}
-				if (Array.isArray(msg.p2)) {
-					const np = isNearAnyPortal(liveLevel, msg.p2[0], msg.p2[1], 2.2);
-					applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.9, 0.06, 0.6, np ? 0 : leadSec);
-					clearStuckPortalMask(liveLevel, liveLevel.pers2, false);
-				}
-				if (Array.isArray(msg.dyn)) {
-					const bodies = getDynamicBodies(liveLevel);
-					for (const item of msg.dyn) {
-						const b = bodies[item[0]];
-						if (b) {
-							applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.65, 0.05, 0.65, leadSec);
-						}
-					}
-				}
-			}
+			if (typeof ev.data === "string") handlePeerPacket(ev.data);
 		};
 
 		ws.onclose = () => {
 			state.wsConnected = false;
 			state.peerOnline = false;
 			clearInterval(pingTimer);
+			clearInterval(wsKeepaliveTimer);
 			pingTimer = null;
+			wsKeepaliveTimer = null;
+			closeRtc();
 			updateHud();
 			if (state.role && state.roomCode) {
 				const r = state.role;
@@ -1061,9 +1436,11 @@
 		clearInterval(hookPoll);
 		clearInterval(pendingTimer);
 		clearInterval(pingTimer);
+		clearInterval(wsKeepaliveTimer);
 		clearTimeout(reconnectTimer);
 		clearTimeout(pollTimeout);
 		clearInterval(pollInterval);
+		closeRtc();
 		if (ws) {
 			try {
 				ws.onopen = null;
@@ -1640,9 +2017,15 @@
 		} catch {}
 	}
 
+	let lastHudSig = "";
+
 	function updateHud() {
 		if (!hud) return;
 		const active = Boolean(state.role);
+		const myNum = active ? myPlayerNum() : 0;
+		const sigKey = `${state.minimized}|${active}|${state.roomCode}|${state.peerOnline}|${state.wsConnected}|${state.p2p}|${state.pingMs}|${state.updateTag}|${state.updateBusy}|${state.unreadChat}|${state.chatOpen}|${myNum}|${state.autoRemap}`;
+		if (sigKey === lastHudSig) return;
+		lastHudSig = sigKey;
 
 		if (state.minimized) {
 			hud.leftTools.hidden = true;
@@ -1671,14 +2054,17 @@
 		if (active) {
 			if (hud.codeText.textContent !== "Copied") hud.codeText.textContent = state.roomCode;
 			if (hud.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
-			const myNum = myPlayerNum();
 			hud.charText.textContent = myNum === 1 ? "Fireboy" : "Watergirl";
 			hud.charDot.className = myNum === 1 ? "char-dot" : "char-dot water";
 			const keysMode = state.autoRemap ? "Any keys" : myNum === 1 ? "Arrows only" : "WASD only";
 			hud.charBtn.title = `${state.role === "host" ? "Click to swap character · " : ""}Alt+Click keys (${keysMode})`;
 			if (state.peerOnline) {
 				hud.dot.className = "dot ok";
-				hud.statusText.textContent = state.pingMs ? `${state.pingMs}ms` : "Synced";
+				const msTxt = state.pingMs ? `${state.pingMs}ms` : "Synced";
+				hud.statusText.textContent = state.p2p ? `P2P ${msTxt}` : msTxt;
+				hud.statusText.title = state.p2p
+					? "Direct peer-to-peer UDP connection (lowest latency)"
+					: "Connected via Cloudflare relay";
 			} else if (state.wsConnected) {
 				hud.dot.className = "dot wait";
 				hud.statusText.textContent = state.role === "host" ? "Waiting" : "Joining";
@@ -1689,54 +2075,60 @@
 		}
 	}
 
-	// ---------- League-Style Radial Ping Wheel + In-Game Chat ----------
+	// ---------- Real League of Legends Radial Ping Wheel + In-Game Chat ----------
 
+	const PING_ASSET_BASE = window.__CC_PING_BASE__ || `${SERVER_URL}/pings`;
 	const PING_TYPES = {
-		ping: {
-			label: "Ping",
-			color: "#d97757",
-			svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="7" stroke="currentColor" stroke-width="2.4"/><path d="M16 4v5M16 23v5M4 16h5M23 16h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>`,
-		},
-		danger: {
-			label: "Danger",
-			color: "#ef4444",
-			angle: -90,
-			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M16 4.5 28 25.5H4L16 4.5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><path d="M16 12v6.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="22.3" r="1.6" fill="currentColor"/></svg>`,
-		},
-		omw: {
-			label: "On My Way",
-			color: "#38bdf8",
-			angle: -18,
-			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M6 16h18m0 0-6.5-6.5M24 16l-6.5 6.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 10.5 16.5 16 11 21.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>`,
-		},
-		bait: {
-			label: "Bait",
-			color: "#facc15",
-			angle: 54,
-			// Classic old LoL golden fishing hook ping (top eyelet, curved J-shank, barbed hook point)
-			svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="19" cy="6.5" r="2.7" stroke="currentColor" stroke-width="2.4"/><path d="M19 9.5v10.2c0 3.7-2.8 6.5-6.3 6.5-3.4 0-6.2-2.7-6.2-6.2 0-1.9.7-3.6 2-5.1l2.8 2.8" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.9 7.8 19.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 11v7.8c0 2.5-1.8 4.6-4.2 5.1" stroke="#fef9c3" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/></svg>`,
-		},
-		assist: {
-			label: "Assist Me",
-			color: "#4ade80",
-			angle: 126,
-			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M9 26V6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M9 7h14l-3.2 4.8L23 16.5H9V7Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M6 26h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>`,
-		},
-		missing: {
-			label: "Missing",
-			color: "#f59e0b",
-			angle: -162,
-			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M10.5 11.4C10.5 8.2 13 6 16.2 6c3.3 0 5.6 2 5.6 4.8 0 2.1-1.1 3.5-3.2 4.7-1.7 1-2.5 1.8-2.5 3.6v.9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="16.1" cy="24.5" r="2.1" fill="currentColor"/></svg>`,
-		},
+		ping: { label: "Ping", color: "#38bdf8", file: "ping.png", sfx: "ping.ogg" },
+		danger: { label: "Danger", color: "#ef4444", angle: -90, file: "danger.png", sfx: "danger.ogg" },
+		omw: { label: "On My Way", color: "#38bdf8", angle: -18, file: "omw.png", sfx: "omw.ogg" },
+		bait: { label: "Bait", color: "#facc15", angle: 54, file: "bait.png", sfx: "bait.ogg" },
+		assist: { label: "Assist Me", color: "#4ade80", angle: 126, file: "assist.png", sfx: "assist.ogg" },
+		missing: { label: "Missing", color: "#facc15", angle: -162, file: "missing.png", sfx: "missing.ogg" },
 	};
 	const WHEEL_KEYS = ["danger", "omw", "bait", "assist", "missing"];
+	const pingUrl = (file) => `${PING_ASSET_BASE}/${file}?v=${MOD_VERSION}`;
 
 	let chatUi = null;
 	let pingLayer = null;
 	let wheelUi = null;
 	let audioCtx = null;
+	const sfxCache = {};
+
+	function preloadPingAssets() {
+		for (const k of Object.keys(PING_TYPES)) {
+			const meta = PING_TYPES[k];
+			try {
+				const img = new Image();
+				img.src = pingUrl(meta.file);
+			} catch {}
+			try {
+				const a = new Audio(pingUrl(meta.sfx));
+				a.preload = "auto";
+				a.volume = 0.36;
+				sfxCache[k] = a;
+			} catch {}
+		}
+	}
 
 	function playPingChime(kind) {
+		const k = PING_TYPES[kind] ? kind : "ping";
+		const cached = sfxCache[k];
+		if (cached) {
+			try {
+				const node = cached.cloneNode();
+				node.volume = 0.36;
+				const p = node.play();
+				if (p && typeof p.catch === "function") {
+					p.catch(() => playSynthFallback(k));
+				}
+				return;
+			} catch {}
+		}
+		playSynthFallback(k);
+	}
+
+	function playSynthFallback(kind) {
 		try {
 			const AC = window.AudioContext || window.webkitAudioContext;
 			if (!AC) return;
@@ -1767,7 +2159,11 @@
 		} catch {}
 	}
 
+	let cachedStageBox = null;
+	window.addEventListener("resize", () => { cachedStageBox = null; }, sig);
+
 	function getStageBox() {
+		if (cachedStageBox) return cachedStageBox;
 		const vw = window.innerWidth;
 		const vh = window.innerHeight;
 		discoverLiveGame();
@@ -1776,7 +2172,8 @@
 		const scale = Math.min(vw / sw, vh / sh);
 		const w = sw * scale;
 		const h = sh * scale;
-		return { ox: (vw - w) / 2, oy: (vh - h) / 2, w, h };
+		cachedStageBox = { ox: (vw - w) / 2, oy: (vh - h) / 2, w, h };
+		return cachedStageBox;
 	}
 
 	function showMapPing(nx, ny, who, kind) {
@@ -1792,7 +2189,7 @@
 		el.style.left = `${x}px`;
 		el.style.top = `${y}px`;
 		el.style.setProperty("--pcolor", color);
-		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge">${meta.svg}</span>`;
+		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge"><img src="${pingUrl(meta.file)}" alt="" draggable="false" /></span>`;
 		pingLayer.appendChild(el);
 		playPingChime(kind || "ping");
 		setTimeout(() => el.remove(), 2800);
@@ -1899,25 +2296,28 @@
 				}
 				.ping .pbadge {
 					position: absolute;
-					left: -19px; top: -19px;
-					width: 38px; height: 38px;
+					left: -24px; top: -24px;
+					width: 48px; height: 48px;
 					border-radius: 50%;
-					background: rgba(20, 20, 22, 0.92);
-					border: 2px solid var(--pcolor);
-					color: var(--pcolor);
+					background: radial-gradient(circle, rgba(16, 16, 20, 0.72) 0%, rgba(16, 16, 20, 0.25) 65%, transparent 100%);
 					display: flex;
 					align-items: center;
 					justify-content: center;
-					box-shadow: 0 6px 18px rgba(0,0,0,0.55);
 					animation: popBadge 2.7s var(--ease) forwards;
 				}
-				.ping .pbadge svg { width: 22px; height: 22px; display: block; }
+				.ping .pbadge img {
+					width: 42px;
+					height: 42px;
+					object-fit: contain;
+					display: block;
+					filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 6px var(--pcolor));
+				}
 				.ping .ring {
 					position: absolute;
-					left: -34px; top: -34px;
-					width: 68px; height: 68px;
+					left: -38px; top: -38px;
+					width: 76px; height: 76px;
 					border-radius: 50%;
-					border: 2px solid var(--pcolor);
+					border: 2.5px solid var(--pcolor);
 					animation: pulseRing 1.15s var(--ease) 2 forwards;
 				}
 				.ping .r2 { animation-delay: 0.22s; }
@@ -1973,10 +2373,10 @@
 				}
 				.wslice {
 					position: absolute;
-					width: 56px;
-					height: 56px;
-					margin-left: -28px;
-					margin-top: -28px;
+					width: 62px;
+					height: 62px;
+					margin-left: -31px;
+					margin-top: -31px;
 					border-radius: 50%;
 					display: flex;
 					flex-direction: column;
@@ -1984,11 +2384,17 @@
 					justify-content: center;
 					gap: 2px;
 					color: var(--scolor);
-					opacity: 0.72;
+					opacity: 0.78;
 					transform: scale(0.94);
 					transition: transform 90ms var(--ease), opacity 90ms var(--ease), background-color 90ms var(--ease);
 				}
-				.wslice svg { width: 28px; height: 28px; display: block; }
+				.wslice img {
+					width: 34px;
+					height: 34px;
+					object-fit: contain;
+					display: block;
+					filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.75));
+				}
 				.wslice span {
 					font-size: 9.5px;
 					font-weight: 600;
@@ -1998,8 +2404,11 @@
 				}
 				.wslice.active {
 					opacity: 1;
-					transform: scale(1.14);
-					background: rgba(255, 255, 255, 0.07);
+					transform: scale(1.16);
+					background: rgba(255, 255, 255, 0.09);
+				}
+				.wslice.active img {
+					filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 8px var(--scolor));
 				}
 				.wslice.active span { color: var(--text); }
 				.wcenter {
@@ -2149,7 +2558,7 @@
 					const rad = (m.angle * Math.PI) / 180;
 					const lx = Math.round(108 + Math.cos(rad) * 72);
 					const ly = Math.round(108 + Math.sin(rad) * 72);
-					return `<div class="wslice" data-kind="${k}" style="left:${lx}px;top:${ly}px;--scolor:${m.color}">${m.svg}<span>${m.label}</span></div>`;
+					return `<div class="wslice" data-kind="${k}" style="left:${lx}px;top:${ly}px;--scolor:${m.color}"><img src="${pingUrl(m.file)}" alt="${m.label}" draggable="false" /><span>${m.label}</span></div>`;
 				}).join("")}
 				<div class="wcenter" id="wheelCenter">Ping</div>
 			</div>
@@ -2170,6 +2579,7 @@
 			</div>
 		`;
 		document.body.appendChild(overlay);
+		preloadPingAssets();
 		pingLayer = sh.getElementById("pings");
 		wheelUi = {
 			el: sh.getElementById("wheel"),
