@@ -10,38 +10,45 @@
 	if (window.__FW_COOP_V3__) return;
 	window.__FW_COOP_V3__ = true;
 
-	// ---------- Brave-Style Ad & Tracker Shield ----------
-	const AD_HOST_RE =
-		/(^|\.)(yollamedia\.com|googlesyndication\.com|doubleclick\.net|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|googletagmanager\.com|google-analytics\.com|adfreegames\.com|taboola\.com|outbrain\.com|criteo\.(com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|casalemedia\.com|amazon-adsystem\.com|moatads\.com|2mdn\.net|adsafeprotected\.com|quantserve\.com|scorecardresearch\.com|hotjar\.com|clarity\.ms|adinplay\.com|adsterra\.com|propellerads\.com|popads\.net|mgid\.com|gamemonetize\.com|gamedistribution\.com|fundingchoicesmessages\.google\.com|consent\.cookiebot\.com|cmp\.quantcast\.com|privacy-mgmt\.com|smartadserver\.com|lijit\.com|sharethrough\.com|indexww\.com|33across\.com|yieldmo\.com|bidswitch\.net|id5-sync\.com|gumgum\.com|teads\.tv|prebid\.org|adform\.net|adroll\.com|revcontent\.com|ezoic\.net|playwire\.com|snigelweb\.com|freestar\.com|nitropay\.com|venatusmedia\.com)$/i;
-	const isBlockedAdUrl = (raw) => {
-		if (!raw || typeof raw !== "string") return false;
-		try {
-			return AD_HOST_RE.test(new URL(raw, location.href).hostname);
-		} catch {
-			return false;
-		}
-	};
-	try {
-		window.open = () => null;
-		const origFetch = window.fetch;
-		if (typeof origFetch === "function") {
-			window.fetch = function (input, init) {
-				const u = typeof input === "string" ? input : input?.url;
-				if (isBlockedAdUrl(u)) return Promise.reject(new TypeError("Blocked by shield"));
-				return origFetch.call(this, input, init);
-			};
-		}
-		const origSetAttr = Element.prototype.setAttribute;
-		Element.prototype.setAttribute = function (name, val) {
-			if ((name === "src" || name === "href") && isBlockedAdUrl(String(val || ""))) {
-				if (this.tagName === "SCRIPT" || this.tagName === "IFRAME") return;
+	const ac = new AbortController();
+	const sig = { signal: ac.signal };
+	const sigCap = { capture: true, signal: ac.signal };
+
+	// ---------- Brave-Style Ad & Tracker Shield (install once) ----------
+	if (!window.__FW_SHIELD_INSTALLED__) {
+		window.__FW_SHIELD_INSTALLED__ = true;
+		const AD_HOST_RE =
+			/(^|\.)(yollamedia\.com|googlesyndication\.com|doubleclick\.net|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|googletagmanager\.com|google-analytics\.com|adfreegames\.com|taboola\.com|outbrain\.com|criteo\.(com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|casalemedia\.com|amazon-adsystem\.com|moatads\.com|2mdn\.net|adsafeprotected\.com|quantserve\.com|scorecardresearch\.com|hotjar\.com|clarity\.ms|adinplay\.com|adsterra\.com|propellerads\.com|popads\.net|mgid\.com|gamemonetize\.com|gamedistribution\.com|fundingchoicesmessages\.google\.com|consent\.cookiebot\.com|cmp\.quantcast\.com|privacy-mgmt\.com|smartadserver\.com|lijit\.com|sharethrough\.com|indexww\.com|33across\.com|yieldmo\.com|bidswitch\.net|id5-sync\.com|gumgum\.com|teads\.tv|prebid\.org|adform\.net|adroll\.com|revcontent\.com|ezoic\.net|playwire\.com|snigelweb\.com|freestar\.com|nitropay\.com|venatusmedia\.com)$/i;
+		const isBlockedAdUrl = (raw) => {
+			if (!raw || typeof raw !== "string") return false;
+			try {
+				return AD_HOST_RE.test(new URL(raw, location.href).hostname);
+			} catch {
+				return false;
 			}
-			return origSetAttr.call(this, name, val);
 		};
-	} catch {}
+		try {
+			window.open = () => null;
+			const origFetch = window.fetch;
+			if (typeof origFetch === "function") {
+				window.fetch = function (input, init) {
+					const u = typeof input === "string" ? input : input?.url;
+					if (isBlockedAdUrl(u)) return Promise.reject(new TypeError("Blocked by shield"));
+					return origFetch.call(this, input, init);
+				};
+			}
+			const origSetAttr = Element.prototype.setAttribute;
+			Element.prototype.setAttribute = function (name, val) {
+				if ((name === "src" || name === "href") && isBlockedAdUrl(String(val || ""))) {
+					if (this.tagName === "SCRIPT" || this.tagName === "IFRAME") return;
+				}
+				return origSetAttr.call(this, name, val);
+			};
+		} catch {}
+	}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.5.0";
+	const MOD_VERSION = "3.6.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -95,6 +102,9 @@
 	let ws = null;
 	let pingTimer = null;
 	let reconnectTimer = null;
+	let pollTimeout = null;
+	let pollInterval = null;
+	let hookPoll = null;
 	let lastWorldSentAt = 0;
 	let worldTickCount = 0;
 	let mechProtoHooked = false;
@@ -102,6 +112,7 @@
 	let hostRunId = 0;
 	let lastHostLevelObj = null;
 	let guestRunId = 0;
+	const chatHistory = [];
 
 	function resetSyncTrackers() {
 		remoteMechState = null;
@@ -132,7 +143,8 @@
 		const MP = Object.getPrototypeOf(first);
 		if (!MP || typeof MP.bound__checkState !== "function") return;
 		mechProtoHooked = true;
-		const origCheck = MP.bound__checkState;
+		const origs = (window.__FW_ORIG_PROTOS__ = window.__FW_ORIG_PROTOS__ || { gp: {}, lp: {}, mp: {} });
+		const origCheck = origs.mp.bound__checkState || (origs.mp.bound__checkState = MP.bound__checkState);
 		MP.bound__checkState = function (...args) {
 			if (this._index !== -1 && state.role === "guest" && state.peerOnline && remoteMechState) {
 				const rm = remoteMechState[String(this._index)];
@@ -511,6 +523,9 @@
 
 		const GP = ns.Game.prototype;
 		const LP = ns.level.prototype;
+		const origs = (window.__FW_ORIG_PROTOS__ = window.__FW_ORIG_PROTOS__ || { gp: {}, lp: {}, mp: {} });
+		const getGP = (k) => origs.gp[k] || (typeof GP[k] === "function" ? (origs.gp[k] = GP[k]) : null);
+		const getLP = (k) => origs.lp[k] || (typeof LP[k] === "function" ? (origs.lp[k] = LP[k]) : null);
 
 		for (const fnName of [
 			"bound__GameReady",
@@ -520,8 +535,8 @@
 			"bound__StartGameBtn",
 			"bound__TimerUpdate",
 		]) {
-			if (typeof GP[fnName] === "function") {
-				const orig = GP[fnName];
+			const orig = getGP(fnName);
+			if (orig) {
 				GP[fnName] = function (...args) {
 					liveGame = this;
 					const r = orig.apply(this, args);
@@ -535,8 +550,8 @@
 			}
 		}
 
-		if (typeof GP.bound__StartGame === "function") {
-			const orig = GP.bound__StartGame;
+		if (getGP("bound__StartGame")) {
+			const orig = getGP("bound__StartGame");
 			GP.bound__StartGame = function (levelNum, ...rest) {
 				liveGame = this;
 				resetSyncTrackers();
@@ -551,8 +566,8 @@
 			};
 		}
 
-		if (typeof GP.bound__RetryGame === "function") {
-			const orig = GP.bound__RetryGame;
+		if (getGP("bound__RetryGame")) {
+			const orig = getGP("bound__RetryGame");
 			GP.bound__RetryGame = function (...args) {
 				liveGame = this;
 				const res = orig.apply(this, args);
@@ -565,8 +580,8 @@
 			};
 		}
 
-		if (typeof GP.bound__EndGame === "function") {
-			const orig = GP.bound__EndGame;
+		if (getGP("bound__EndGame")) {
+			const orig = getGP("bound__EndGame");
 			GP.bound__EndGame = function (...args) {
 				liveGame = this;
 				liveLevel = null;
@@ -579,12 +594,10 @@
 			};
 		}
 
-		if (typeof GP.bound__GameOver === "function") {
-			const orig = GP.bound__GameOver;
+		if (getGP("bound__GameOver")) {
+			const orig = getGP("bound__GameOver");
 			GP.bound__GameOver = function (...args) {
 				liveGame = this;
-				// 100% Host-authoritative: Guest never dies locally from lag/desync;
-				// only Host triggers GameOver and broadcasts it.
 				if (state.role === "guest" && state.peerOnline && !applyingRemoteCmd) {
 					return;
 				}
@@ -596,8 +609,8 @@
 			};
 		}
 
-		if (typeof GP.bound__keyPressed === "function") {
-			const orig = GP.bound__keyPressed;
+		if (getGP("bound__keyPressed")) {
+			const orig = getGP("bound__keyPressed");
 			GP.bound__keyPressed = function (ev) {
 				liveGame = this;
 				if (isTypingInHud()) return;
@@ -610,8 +623,8 @@
 			};
 		}
 
-		if (typeof GP.bound__keyReleased === "function") {
-			const orig = GP.bound__keyReleased;
+		if (getGP("bound__keyReleased")) {
+			const orig = getGP("bound__keyReleased");
 			GP.bound__keyReleased = function (ev) {
 				liveGame = this;
 				if (isTypingInHud()) return;
@@ -624,11 +637,9 @@
 			};
 		}
 
-		if (typeof LP.bound__transportObject === "function") {
-			const origTp = LP.bound__transportObject;
+		if (getLP("bound__transportObject")) {
+			const origTp = getLP("bound__transportObject");
 			LP.bound__transportObject = function (body, portal, ...rest) {
-				// 100% Host-authoritative portals: Guest NEVER runs local portal teleports.
-				// Host teleports both players + boxes cleanly and broadcasts instant "tp" snap.
 				if (state.role === "guest" && state.peerOnline) return;
 				const res = origTp.call(this, body, portal, ...rest);
 				if (state.role === "host" && state.peerOnline) {
@@ -642,17 +653,16 @@
 			};
 		}
 
-		if (typeof LP.bound__applyPortalForce === "function") {
-			const origForce = LP.bound__applyPortalForce;
+		if (getLP("bound__applyPortalForce")) {
+			const origForce = getLP("bound__applyPortalForce");
 			LP.bound__applyPortalForce = function (body, portal, ...rest) {
-				// Guest never runs local portal suction so nobody gets pulled into a portal wall.
 				if (state.role === "guest" && state.peerOnline) return;
 				return origForce.call(this, body, portal, ...rest);
 			};
 		}
 
-		if (typeof LP.bound__Update === "function") {
-			const orig = LP.bound__Update;
+		if (getLP("bound__Update")) {
+			const orig = getLP("bound__Update");
 			LP.bound__Update = function (ev) {
 				liveLevel = this;
 				ensureMechanismHook(this);
@@ -732,13 +742,19 @@
 		updateHud();
 	}
 
-	const hookPoll = setInterval(() => {
-		const ns = findGameNS();
-		if (ns) {
-			clearInterval(hookPoll);
-			installHooks(ns);
-		}
-	}, 50);
+	const immediateNs = findGameNS();
+	if (immediateNs) {
+		installHooks(immediateNs);
+	} else {
+		hookPoll = setInterval(() => {
+			const ns = findGameNS();
+			if (ns) {
+				clearInterval(hookPoll);
+				hookPoll = null;
+				installHooks(ns);
+			}
+		}, 50);
+	}
 
 	window.addEventListener("keydown", (e) => {
 		if (e.key === "F11") {
@@ -759,7 +775,7 @@
 		if (!MOVE_KEYCODES.has(kc)) return;
 		heldRawKeys.add(kc);
 		recomputeLocalInput();
-	});
+	}, sig);
 
 	window.addEventListener("keyup", (e) => {
 		if (!state.role) return;
@@ -767,13 +783,13 @@
 		if (!MOVE_KEYCODES.has(kc)) return;
 		heldRawKeys.delete(kc);
 		recomputeLocalInput();
-	});
+	}, sig);
 
 	window.addEventListener("blur", () => {
 		if (!state.role) return;
 		heldRawKeys.clear();
 		recomputeLocalInput();
-	});
+	}, sig);
 
 	// ---------- WebSocket Room ----------
 
@@ -805,7 +821,12 @@
 		renderChatVisibility();
 	}
 
-	function connectRoom(role, rawCode) {
+	function connectRoom(role, rawCode, opts) {
+		const preserveRun = Boolean(opts && opts.preserveRun);
+		const savedHostRun = preserveRun ? hostRunId : 0;
+		const savedGuestRun = preserveRun ? guestRunId : 0;
+		const savedHostLvlObj = preserveRun ? lastHostLevelObj : null;
+		const savedChatOpen = preserveRun ? state.chatOpen : false;
 		disconnectRoom();
 		const code = String(rawCode || "")
 			.trim()
@@ -815,6 +836,13 @@
 
 		state.role = role;
 		state.roomCode = code;
+		if (preserveRun) {
+			hostRunId = savedHostRun;
+			guestRunId = savedGuestRun;
+			lastHostLevelObj = savedHostLvlObj;
+			state.chatOpen = savedChatOpen;
+			renderChatVisibility();
+		}
 		localStorage.setItem("fw_last_room", code);
 		updateHud();
 
@@ -886,6 +914,16 @@
 			}
 			if (msg.type === "cmd") {
 				if (msg.action === "start" && msg.level) {
+					if (
+						typeof msg.run === "number" &&
+						msg.run > 0 &&
+						msg.run === guestRunId &&
+						liveLevel &&
+						liveGame &&
+						+liveGame.cur_lev === +msg.level
+					) {
+						return;
+					}
 					if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
 					forceStartLevel(msg.level);
 				} else if (msg.action === "retry") {
@@ -996,36 +1034,123 @@
 	function onPeerConnectedAsHost() {
 		sendNet({ type: "role-config", hostChar: state.hostChar });
 		if (liveGame && liveLevel && liveGame.cur_lev > 0) {
-			sendNet({ type: "cmd", action: "start", level: +liveGame.cur_lev });
+			if (!hostRunId) {
+				hostRunId = 1;
+				lastHostLevelObj = liveLevel;
+			}
+			sendNet({ type: "cmd", action: "start", level: +liveGame.cur_lev, run: hostRunId });
+		}
+	}
+
+	function disposeSelf(preserveSession) {
+		if (preserveSession) {
+			discoverLiveGame();
+			window.__FW_HOT_STATE__ = {
+				role: state.role,
+				roomCode: state.roomCode,
+				hostChar: state.hostChar,
+				autoRemap: state.autoRemap,
+				minimized: state.minimized,
+				hostRunId,
+				guestRunId,
+				chatOpen: state.chatOpen,
+				chatHistory: chatHistory.slice(-60),
+			};
+		}
+		ac.abort();
+		clearInterval(hookPoll);
+		clearInterval(pendingTimer);
+		clearInterval(pingTimer);
+		clearTimeout(reconnectTimer);
+		clearTimeout(pollTimeout);
+		clearInterval(pollInterval);
+		if (ws) {
+			try {
+				ws.onopen = null;
+				ws.onmessage = null;
+				ws.onclose = null;
+				ws.close();
+			} catch {}
+			ws = null;
+		}
+		document.getElementById("fw-coop-hud")?.remove();
+		document.getElementById("fw-coop-overlay")?.remove();
+		hud = null;
+		chatUi = null;
+		pingLayer = null;
+		wheelUi = null;
+		window.__FW_COOP_V3__ = false;
+	}
+
+	async function hotUpdateOta() {
+		if (state.updateBusy) return;
+		state.updateBusy = true;
+		if (hud) hud.updateBtn.textContent = "Updating...";
+		try {
+			const res = await fetch(`${SERVER_URL}/mod/fw.js?t=${Date.now()}`, { cache: "no-store" });
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const code = await res.text();
+			if (!code || code.length < 4000 || !code.includes("__FW_COOP_V3__")) {
+				throw new Error("Invalid OTA bundle");
+			}
+			const m = code.match(/const\s+MOD_VERSION\s*=\s*"([^"]+)"/);
+			const fetchedVer = m ? m[1] : null;
+			if (fetchedVer && isNewerVer(fetchedVer, MOD_VERSION)) {
+				window.__CC_PENDING_UPDATE__ = null;
+				disposeSelf(true);
+				new Function(code)();
+				return;
+			}
+			// Native-only app update (OTA script is already current): never kick player mid-room!
+			if (state.role) {
+				state.updateBusy = false;
+				if (hud) {
+					hud.updateBtn.textContent = "Up to date";
+					setTimeout(() => updateHud(), 1800);
+				}
+				return;
+			}
+			postIpc("apply-update");
+			setTimeout(() => {
+				if (!state.updateBusy || !hud) return;
+				state.updateBusy = false;
+				hud.updateBtn.textContent = "Reopen app";
+			}, 9000);
+		} catch {
+			state.updateBusy = false;
+			if (hud) hud.updateBtn.textContent = `Retry ${state.updateTag || ""}`.trim();
 		}
 	}
 
 	// ---------- 1:1 HiDPI Viewport Alignment ----------
 
 	function applyViewportStyle() {
-		const style = document.createElement("style");
-		style.textContent = `
-			html, body {
-				margin: 0 !important;
-				padding: 0 !important;
-				width: 100vw !important;
-				height: 100vh !important;
-				background: #141415 !important;
-				overflow: hidden !important;
-			}
-			#inner {
-				position: fixed !important;
-				inset: 0 !important;
-				width: 100vw !important;
-				height: 100vh !important;
-				margin: 0 !important;
-				box-shadow: none !important;
-				background: #000 !important;
-			}
-			#stage0 { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; }
-			#inner canvas { width: 100% !important; height: 100% !important; max-width: 100vw !important; max-height: 100vh !important; }
-		`;
-		(document.head || document.documentElement).appendChild(style);
+		if (!document.getElementById("fw-coop-viewport-style")) {
+			const style = document.createElement("style");
+			style.id = "fw-coop-viewport-style";
+			style.textContent = `
+				html, body {
+					margin: 0 !important;
+					padding: 0 !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					background: #141415 !important;
+					overflow: hidden !important;
+				}
+				#inner {
+					position: fixed !important;
+					inset: 0 !important;
+					width: 100vw !important;
+					height: 100vh !important;
+					margin: 0 !important;
+					box-shadow: none !important;
+					background: #000 !important;
+				}
+				#stage0 { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; }
+				#inner canvas { width: 100% !important; height: 100% !important; max-width: 100vw !important; max-height: 100vh !important; }
+			`;
+			(document.head || document.documentElement).appendChild(style);
+		}
 		const sharpen = () => {
 			try {
 				const sp = document.getElementById("spinner");
@@ -1034,11 +1159,11 @@
 				if (st) st.quality = "best";
 			} catch {}
 		};
-		window.addEventListener("resize", () => setTimeout(sharpen, 150));
+		window.addEventListener("resize", () => setTimeout(sharpen, 150), sig);
 		setTimeout(sharpen, 1200);
 	}
 
-	// ---------- Unslopped Graphite Top Bar ----------
+	// ---------- Minimal Two-Corner Frosted HUD ----------
 
 	let hud = null;
 
@@ -1049,68 +1174,74 @@
 		const host = document.createElement("div");
 		host.id = "fw-coop-hud";
 		host.style.cssText =
-			"position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;";
+			"position:fixed;top:8px;left:10px;right:52px;z-index:2147483647;pointer-events:none;";
 		const shadow = host.attachShadow({ mode: "open" });
 
 		shadow.innerHTML = `
 			<style>
 				:host {
 					--bg: #141415;
-					--surface: #19191b;
-					--raised: #232325;
-					--hover: #2b2b2e;
-					--hairline: rgba(237, 237, 237, 0.09);
-					--hairline-strong: rgba(237, 237, 237, 0.16);
+					--surface: rgba(20, 20, 22, 0.86);
+					--raised: rgba(38, 38, 42, 0.92);
+					--hover: rgba(52, 52, 58, 0.96);
+					--hairline: rgba(237, 237, 237, 0.11);
+					--hairline-strong: rgba(237, 237, 237, 0.19);
 					--text: #ededed;
 					--secondary: #a1a1a6;
 					--muted: #85858b;
 					--accent: #d97757;
+					--water: #56a8e8;
 					--ok: #4cc38a;
+					--danger: #f87171;
 					--ease: cubic-bezier(0.22, 1, 0.36, 1);
 					font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 				}
 				* { box-sizing: border-box; }
-				.bar {
-					height: 40px;
-					padding: 4px 8px;
-					border-radius: 10px;
-					background: var(--surface);
-					border: 1px solid var(--hairline-strong);
-					box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 24px rgba(0,0,0,0.45);
+				.hud-row {
 					display: flex;
 					align-items: center;
-					gap: 6px;
-					color: var(--text);
-					font-size: 13px;
-					user-select: none;
-					white-space: nowrap;
+					justify-content: space-between;
+					width: 100%;
+					pointer-events: none;
 				}
-				.brand {
+				.pill {
+					pointer-events: auto;
+					height: 32px;
+					padding: 3px 6px;
+					border-radius: 9px;
+					background: var(--surface);
+					backdrop-filter: blur(10px);
+					-webkit-backdrop-filter: blur(10px);
+					border: 1px solid var(--hairline);
+					box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 16px rgba(0,0,0,0.42);
 					display: inline-flex;
 					align-items: center;
-					gap: 6px;
-					padding: 0 6px;
-					height: 30px;
-					border-radius: 6px;
-					cursor: pointer;
+					gap: 3px;
 					color: var(--text);
-					font-weight: 500;
-					transition: background-color 140ms var(--ease);
+					font-size: 12px;
+					user-select: none;
+					white-space: nowrap;
+					opacity: 0.84;
+					transition: opacity 150ms var(--ease), border-color 150ms var(--ease);
 				}
-				.brand:hover { background: var(--raised); }
-				.ver-btn {
+				.pill:hover, .pill:focus-within {
+					opacity: 1;
+					border-color: var(--hairline-strong);
+				}
+				.brand-btn {
+					width: 24px;
 					height: 24px;
-					padding: 0 7px;
-					border-radius: 5px;
-					border: 1px solid var(--hairline);
-					background: var(--bg);
-					color: var(--muted);
-					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-					font-size: 11px;
-					font-weight: 500;
-					font-variant-numeric: tabular-nums;
+					padding: 0;
+					border: 0;
+					border-radius: 6px;
+					background: transparent;
+					display: inline-flex;
+					align-items: center;
+					justify-content: center;
+					cursor: pointer;
+					transition: background-color 130ms var(--ease);
 				}
-				.ver-btn:hover { color: var(--text); border-color: var(--hairline-strong); background: var(--raised); }
+				.brand-btn:hover { background: var(--raised); }
 				.brand-dot {
 					width: 8px;
 					height: 8px;
@@ -1119,152 +1250,192 @@
 					background: var(--accent);
 					flex-shrink: 0;
 				}
-				.sep { width: 1px; height: 18px; background: var(--hairline); margin: 0 2px; }
+				.ver-btn {
+					height: 24px;
+					padding: 0 6px;
+					border-radius: 6px;
+					border: 0;
+					background: transparent;
+					color: var(--muted);
+					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+					font-size: 11px;
+					font-weight: 500;
+					font-variant-numeric: tabular-nums;
+				}
+				.ver-btn:hover { color: var(--text); background: var(--raised); }
+				.sep { width: 1px; height: 14px; background: var(--hairline); margin: 0 3px; }
 				button {
 					appearance: none;
-					height: 30px;
-					padding: 0 10px;
+					height: 24px;
+					padding: 0 8px;
 					border-radius: 6px;
-					border: 1px solid var(--hairline);
-					background: var(--raised);
-					color: var(--text);
+					border: 1px solid transparent;
+					background: transparent;
+					color: var(--secondary);
 					font: inherit;
-					font-size: 12.5px;
+					font-size: 12px;
 					font-weight: 500;
 					display: inline-flex;
 					align-items: center;
-					gap: 6px;
+					gap: 5px;
 					cursor: pointer;
-					transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 110ms var(--ease);
+					transition: background-color 130ms var(--ease), color 130ms var(--ease), border-color 130ms var(--ease), transform 100ms var(--ease);
 				}
-				button:hover { background: var(--hover); border-color: var(--hairline-strong); }
-				button:active { transform: scale(0.98); }
-				button.icon-only { padding: 0; width: 30px; justify-content: center; color: var(--secondary); }
+				button:hover { background: var(--raised); color: var(--text); }
+				button:active { transform: scale(0.97); }
+				button.icon-only { padding: 0; width: 26px; justify-content: center; color: var(--secondary); }
 				button.icon-only:hover { color: var(--text); }
+				button.leave-btn:hover { color: var(--danger); background: rgba(248, 113, 113, 0.12); }
 				button.primary {
 					background: var(--text);
 					color: var(--bg);
 					border-color: transparent;
+					padding: 0 9px;
 				}
-				button.primary:hover { background: #ffffff; }
-				button.quiet {
-					background: transparent;
-					border-color: transparent;
-					color: var(--secondary);
-				}
-				button.quiet:hover { background: var(--raised); color: var(--text); }
-				button.update {
+				button.primary:hover { background: #ffffff; color: var(--bg); }
+				button.soft {
 					background: var(--raised);
-					border-color: rgba(217, 119, 87, 0.45);
-					color: var(--accent);
+					border-color: var(--hairline);
+					color: var(--text);
 				}
-				input {
-					width: 86px;
-					height: 30px;
-					padding: 0 8px;
-					border-radius: 6px;
-					border: 1px solid var(--hairline);
-					background: var(--bg);
+				button.soft:hover { background: var(--hover); border-color: var(--hairline-strong); }
+				button.code-btn {
+					padding: 0 7px;
+					background: rgba(14, 14, 16, 0.7);
+					border-color: var(--hairline);
 					color: var(--text);
 					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-					font-size: 12px;
+					font-size: 11.5px;
+					letter-spacing: 0.06em;
+					font-variant-numeric: tabular-nums;
+				}
+				button.code-btn:hover { background: var(--raised); border-color: var(--hairline-strong); }
+				button.code-btn svg { color: var(--muted); flex-shrink: 0; }
+				button.char-btn {
+					padding: 0 8px;
+					color: var(--text);
+				}
+				.char-dot {
+					width: 6px;
+					height: 6px;
+					border-radius: 50%;
+					background: var(--accent);
+					flex-shrink: 0;
+				}
+				.char-dot.water { background: var(--water); }
+				button.update {
+					background: rgba(217, 119, 87, 0.16);
+					border-color: rgba(217, 119, 87, 0.45);
+					color: var(--accent);
+					padding: 0 8px;
+				}
+				button.update:hover { background: rgba(217, 119, 87, 0.26); color: #f59a7a; }
+				input {
+					width: 72px;
+					height: 24px;
+					padding: 0 7px;
+					border-radius: 6px;
+					border: 1px solid var(--hairline);
+					background: rgba(14, 14, 16, 0.78);
+					color: var(--text);
+					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+					font-size: 11.5px;
 					font-weight: 500;
 					letter-spacing: 0.06em;
 					text-transform: uppercase;
 					outline: none;
 				}
 				input:focus { border-color: var(--hairline-strong); }
-				.code {
-					height: 30px;
-					padding: 0 10px;
-					border-radius: 6px;
-					background: var(--bg);
-					border: 1px solid var(--hairline);
-					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-					font-size: 12px;
-					font-weight: 500;
-					letter-spacing: 0.06em;
-					color: var(--text);
-					display: inline-flex;
-					align-items: center;
-					font-variant-numeric: tabular-nums;
-				}
 				.status {
 					display: inline-flex;
 					align-items: center;
-					gap: 6px;
-					padding: 0 6px;
+					gap: 5px;
+					padding: 0 5px 0 4px;
 					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-					font-size: 12px;
-					color: var(--muted);
+					font-size: 11.5px;
+					color: var(--secondary);
 					font-variant-numeric: tabular-nums;
 				}
-				.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+				.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
 				.dot.ok { background: var(--ok); }
 				.dot.wait { background: var(--accent); }
-				.row { display: inline-flex; align-items: center; gap: 6px; }
+				.row { display: inline-flex; align-items: center; gap: 3px; }
 				.chat-btn { position: relative; }
 				.unread-dot {
 					position: absolute;
-					top: 4px;
-					right: 4px;
+					top: 3px;
+					right: 3px;
 					width: 6px;
 					height: 6px;
 					border-radius: 50%;
 					background: var(--accent);
 				}
+				.mini-note {
+					padding: 0 4px;
+					font-size: 11px;
+					color: var(--secondary);
+					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+				}
 				[hidden] { display: none !important; }
 			</style>
-			<div class="bar">
-				<span class="brand" id="minToggle" title="Collapse or expand bar">
-					<span class="brand-dot" aria-hidden="true"></span>
-					<span id="brandLabel">Fireboy &amp; Watergirl</span>
-				</span>
-				<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
+			<div class="hud-row">
+				<div class="pill" id="leftPill">
+					<button type="button" class="brand-btn" id="minToggle" title="Collapse or expand HUD">
+						<span class="brand-dot" aria-hidden="true"></span>
+					</button>
+					<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
+					<span class="mini-note" id="miniNote" hidden></span>
+					<span class="row" id="leftTools">
+						<span class="sep"></span>
+						<button type="button" class="icon-only" id="mapBtn" title="Level map">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M19 12H5m0 0 6 6m-6-6 6-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="retryBtn" title="Restart level (syncs both players)">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="pauseBtn" title="Pause or resume">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M9.5 5.5v13M14.5 5.5v13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+						<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						</button>
+					</span>
+				</div>
 
-				<span class="row" id="fullWrap">
-					<span class="sep"></span>
-					<button type="button" class="icon-only" id="mapBtn" title="Back to level map">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M19 12H5m0 0 6 6m-6-6 6-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-					</button>
-					<button type="button" class="icon-only" id="retryBtn" title="Restart level">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-					</button>
-					<button type="button" class="icon-only" id="pauseBtn" title="Pause or resume">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M10 5v14M14 5v14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-					</button>
-					<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-					</button>
-					<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-					</button>
-					<span class="sep"></span>
-
+				<div class="pill" id="rightPill">
 					<span class="row" id="idleGroup">
-						<button type="button" class="primary" id="hostBtn">Host room</button>
+						<button type="button" class="primary" id="hostBtn">Host</button>
 						<input id="codeInput" placeholder="Code" maxlength="16" />
-						<button type="button" id="joinBtn">Join</button>
+						<button type="button" class="soft" id="joinBtn">Join</button>
 					</span>
 
 					<span class="row" id="activeGroup" hidden>
-						<span class="code" id="codePill">------</span>
-						<button type="button" class="primary" id="copyBtn">Copy</button>
-						<button type="button" id="charBtn" title="Swap character (Host)">Fireboy</button>
-						<button type="button" class="quiet" id="remapBtn" title="Any movement keys or strict">Any keys</button>
-						<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Right-click map to ping">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-							<span class="unread-dot" id="unreadDot" hidden></span>
-						</button>
 						<span class="status">
 							<span class="dot" id="dot"></span>
 							<span id="statusText">Connecting</span>
 						</span>
-						<button type="button" class="quiet" id="leaveBtn">Leave</button>
+						<button type="button" class="code-btn" id="codeBtn" title="Click to copy room code">
+							<span id="codeText">------</span>
+							<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+						</button>
+						<button type="button" class="char-btn" id="charBtn" title="Click to swap character (Host) · Alt+Click to toggle Any keys / Strict">
+							<span class="char-dot" id="charDot"></span>
+							<span id="charText">Fireboy</span>
+						</button>
+						<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Middle or Right-drag to ping">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+							<span class="unread-dot" id="unreadDot" hidden></span>
+						</button>
+						<button type="button" class="icon-only leave-btn" id="leaveBtn" title="Leave room">
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M18 6 6 18M6 6l12 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+						</button>
 					</span>
 
 					<button type="button" class="update" id="updateBtn" hidden>Update</button>
-				</span>
+				</div>
 			</div>
 		`;
 
@@ -1278,15 +1449,17 @@
 		}
 
 		hud = {
-			brandLabel: shadow.getElementById("brandLabel"),
-			fullWrap: shadow.getElementById("fullWrap"),
+			leftTools: shadow.getElementById("leftTools"),
+			miniNote: shadow.getElementById("miniNote"),
+			rightPill: shadow.getElementById("rightPill"),
 			idleGroup: shadow.getElementById("idleGroup"),
 			activeGroup: shadow.getElementById("activeGroup"),
 			codeInput,
-			codePill: shadow.getElementById("codePill"),
-			copyBtn: shadow.getElementById("copyBtn"),
+			codeBtn: shadow.getElementById("codeBtn"),
+			codeText: shadow.getElementById("codeText"),
 			charBtn: shadow.getElementById("charBtn"),
-			remapBtn: shadow.getElementById("remapBtn"),
+			charDot: shadow.getElementById("charDot"),
+			charText: shadow.getElementById("charText"),
 			dot: shadow.getElementById("dot"),
 			statusText: shadow.getElementById("statusText"),
 			updateBtn: shadow.getElementById("updateBtn"),
@@ -1304,7 +1477,7 @@
 
 		hud.checkUpdateBtn.addEventListener("click", async () => {
 			if (state.updateTag) {
-				hud.updateBtn.click();
+				hotUpdateOta();
 				return;
 			}
 			hud.checkUpdateBtn.textContent = "Checking...";
@@ -1389,33 +1562,33 @@
 			}
 		});
 
-		hud.copyBtn.addEventListener("click", async () => {
+		hud.codeBtn.addEventListener("click", async () => {
 			if (!state.roomCode) return;
 			try {
 				await navigator.clipboard.writeText(state.roomCode);
-				hud.copyBtn.textContent = "Copied";
+				hud.codeText.textContent = "Copied";
 			} catch {
 				prompt("Room code", state.roomCode);
 			}
 			setTimeout(() => {
-				if (hud) hud.copyBtn.textContent = "Copy";
-			}, 1200);
+				if (hud && state.roomCode) hud.codeText.textContent = state.roomCode;
+			}, 1100);
 			blurHud();
 		});
 
-		hud.charBtn.addEventListener("click", () => {
+		hud.charBtn.addEventListener("click", (e) => {
+			if (e.altKey) {
+				state.autoRemap = !state.autoRemap;
+				recomputeLocalInput();
+				updateHud();
+				blurHud();
+				return;
+			}
 			if (state.role !== "host") return;
 			state.hostChar = state.hostChar === "fireboy" ? "watergirl" : "fireboy";
 			localStorage.setItem("fw_host_char", state.hostChar);
 			resetInputs();
 			sendNet({ type: "role-config", hostChar: state.hostChar });
-			updateHud();
-			blurHud();
-		});
-
-		hud.remapBtn.addEventListener("click", () => {
-			state.autoRemap = !state.autoRemap;
-			recomputeLocalInput();
 			updateHud();
 			blurHud();
 		});
@@ -1426,23 +1599,38 @@
 		});
 
 		hud.updateBtn.addEventListener("click", () => {
-			if (state.updateBusy) return;
-			state.updateBusy = true;
-			hud.updateBtn.textContent = "Updating...";
-			postIpc("apply-update");
-			setTimeout(() => {
-				if (!state.updateBusy || !hud) return;
-				state.updateBusy = false;
-				hud.updateBtn.textContent = "Reopen app";
-			}, 9000);
+			hotUpdateOta();
+			blurHud();
 		});
 
-		updateHud();
-
-		const autoRoom = new URLSearchParams(window.location.search).get("coop");
-		if (autoRoom && autoRoom.trim().length >= 3) {
-			connectRoom("guest", autoRoom.trim());
+		// Restore live co-op session seamlessly if booted via hot OTA update
+		const hot = window.__FW_HOT_STATE__;
+		if (hot) {
+			window.__FW_HOT_STATE__ = null;
+			if (hot.hostChar) state.hostChar = hot.hostChar;
+			if (typeof hot.autoRemap === "boolean") state.autoRemap = hot.autoRemap;
+			if (typeof hot.minimized === "boolean") state.minimized = hot.minimized;
+			if (Array.isArray(hot.chatHistory)) {
+				for (const item of hot.chatHistory) {
+					appendChatMessage(item.who, item.text, true);
+				}
+			}
+			if (hot.role && hot.roomCode) {
+				discoverLiveGame();
+				hostRunId = hot.hostRunId || 0;
+				guestRunId = hot.guestRunId || 0;
+				lastHostLevelObj = liveLevel || null;
+				state.chatOpen = Boolean(hot.chatOpen);
+				connectRoom(hot.role, hot.roomCode, { preserveRun: true });
+			}
+		} else {
+			const autoRoom = new URLSearchParams(window.location.search).get("coop");
+			if (autoRoom && autoRoom.trim().length >= 3) {
+				connectRoom("guest", autoRoom.trim());
+			}
 		}
+
+		updateHud();
 	}
 
 	function blurHud() {
@@ -1457,17 +1645,21 @@
 		const active = Boolean(state.role);
 
 		if (state.minimized) {
-			hud.fullWrap.hidden = true;
-			hud.brandLabel.textContent = active
-				? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs} ms` : ""}`
-				: "Fireboy & Watergirl";
-			return;
+			hud.leftTools.hidden = true;
+			hud.rightPill.hidden = !state.updateTag;
+			hud.idleGroup.hidden = true;
+			hud.activeGroup.hidden = true;
+			hud.miniNote.hidden = !active;
+			if (active) {
+				hud.miniNote.textContent = `${state.roomCode}${state.pingMs ? ` · ${state.pingMs}ms` : ""}`;
+			}
+		} else {
+			hud.leftTools.hidden = false;
+			hud.miniNote.hidden = true;
+			hud.rightPill.hidden = false;
+			hud.idleGroup.hidden = active;
+			hud.activeGroup.hidden = !active;
 		}
-
-		hud.fullWrap.hidden = false;
-		hud.brandLabel.textContent = "Fireboy & Watergirl";
-		hud.idleGroup.hidden = active;
-		hud.activeGroup.hidden = !active;
 
 		if (state.updateTag) {
 			hud.updateBtn.hidden = false;
@@ -1477,18 +1669,16 @@
 		}
 
 		if (active) {
-			hud.codePill.textContent = state.roomCode;
+			if (hud.codeText.textContent !== "Copied") hud.codeText.textContent = state.roomCode;
 			if (hud.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
 			const myNum = myPlayerNum();
-			hud.charBtn.textContent = myNum === 1 ? "Fireboy" : "Watergirl";
-			hud.remapBtn.textContent = state.autoRemap
-				? "Any keys"
-				: myNum === 1
-					? "Arrows"
-					: "WASD";
+			hud.charText.textContent = myNum === 1 ? "Fireboy" : "Watergirl";
+			hud.charDot.className = myNum === 1 ? "char-dot" : "char-dot water";
+			const keysMode = state.autoRemap ? "Any keys" : myNum === 1 ? "Arrows only" : "WASD only";
+			hud.charBtn.title = `${state.role === "host" ? "Click to swap character · " : ""}Alt+Click keys (${keysMode})`;
 			if (state.peerOnline) {
 				hud.dot.className = "dot ok";
-				hud.statusText.textContent = state.pingMs ? `${state.pingMs} ms` : "Synced";
+				hud.statusText.textContent = state.pingMs ? `${state.pingMs}ms` : "Synced";
 			} else if (state.wsConnected) {
 				hud.dot.className = "dot wait";
 				hud.statusText.textContent = state.role === "host" ? "Waiting" : "Joining";
@@ -1597,13 +1787,12 @@
 		const meta = PING_TYPES[kind] || PING_TYPES.ping;
 		const isWater = String(who || "").toLowerCase().includes("water");
 		const color = kind && kind !== "ping" ? meta.color : isWater ? "#56a8e8" : "#d97757";
-		const tagText = kind && kind !== "ping" ? `${who || "Ping"} · ${meta.label}` : String(who || "Ping");
 		const el = document.createElement("div");
 		el.className = "ping";
 		el.style.left = `${x}px`;
 		el.style.top = `${y}px`;
 		el.style.setProperty("--pcolor", color);
-		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge">${meta.svg}</span><span class="tag">${tagText.replace(/</g, "&lt;")}</span>`;
+		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge">${meta.svg}</span>`;
 		pingLayer.appendChild(el);
 		playPingChime(kind || "ping");
 		setTimeout(() => el.remove(), 2800);
@@ -1637,6 +1826,8 @@
 	function appendChatMessage(who, text, isSelf) {
 		const clean = String(text || "").trim().slice(0, 220);
 		if (!clean || !chatUi) return;
+		chatHistory.push({ who, text: clean });
+		if (chatHistory.length > 60) chatHistory.shift();
 		const isWater = String(who || "").toLowerCase().includes("water");
 		const color = isWater ? "#56a8e8" : "#d97757";
 
@@ -1967,7 +2158,7 @@
 				<div class="panel" id="panel" hidden>
 					<div class="phead">
 						<span>Chat</span>
-						<span class="phint">Hold right-click for ping wheel</span>
+						<span class="phint">Scroll or right-drag to ping</span>
 						<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
 					</div>
 					<div class="list" id="list"></div>
@@ -2004,14 +2195,13 @@
 			e.preventDefault();
 			const txt = chatUi.input.value.trim();
 			chatUi.input.value = "";
-			if (!txt) {
-				closeChat();
-				return;
+			if (txt) {
+				const who = myCharName();
+				appendChatMessage(who, txt, true);
+				sendNet({ type: "chat", who, text: txt });
 			}
-			const who = myCharName();
-			appendChatMessage(who, txt, true);
-			sendNet({ type: "chat", who, text: txt });
-			closeChat();
+			// Keep chat open and focused after pressing Enter
+			chatUi.input.focus();
 		});
 
 		for (const ev of ["keydown", "keyup", "keypress"]) {
@@ -2024,7 +2214,7 @@
 			});
 		}
 
-		// League-style Radial Ping Wheel: hold Right-click (or Shift+Left-click), drag toward an icon, release to ping!
+		// League-style Radial Ping Wheel: hold Middle-click (scroll wheel), Right-click, or Shift+Left-click, drag toward an icon, release to ping!
 		function pickWheelSlice(dx, dy) {
 			const dist = Math.hypot(dx, dy);
 			if (dist < 26) return "ping";
@@ -2095,37 +2285,49 @@
 			const path = e.composedPath ? e.composedPath() : [];
 			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
 			e.preventDefault();
-		});
+		}, sig);
 
-		window.addEventListener("mousedown", (e) => {
-			if (!state.role) return;
-			const isWheelBtn = e.button === 2 || (e.button === 0 && e.shiftKey);
-			if (!isWheelBtn) return;
+		window.addEventListener("auxclick", (e) => {
+			if (!state.role || e.button !== 1) return;
 			const path = e.composedPath ? e.composedPath() : [];
 			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
+			e.preventDefault();
+		}, sigCap);
+
+		window.addEventListener("mousedown", (e) => {
+			const path = e.composedPath ? e.composedPath() : [];
+			const inUi = path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"));
+			// Clicking on the game canvas blurs chat input so movement keys work while chat stays open
+			if (!inUi && state.chatOpen && isTypingInHud()) {
+				chatUi.input.blur();
+				blurHud();
+			}
+			if (!state.role || inUi) return;
+			const isWheelBtn = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
+			if (!isWheelBtn) return;
 			if (openWheelAt(e.clientX, e.clientY)) {
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		}, true);
+		}, sigCap);
 
 		window.addEventListener("mousemove", (e) => {
 			if (!wheelUi || !wheelUi.open) return;
 			updateWheelVisual(e.clientX - wheelUi.anchorX, e.clientY - wheelUi.anchorY);
-		}, true);
+		}, sigCap);
 
 		window.addEventListener("mouseup", (e) => {
 			if (!wheelUi || !wheelUi.open) return;
 			e.preventDefault();
 			closeWheel(true);
-		}, true);
+		}, sigCap);
 
 		window.addEventListener("keydown", (e) => {
 			if (e.key === "Escape" && wheelUi?.open) {
 				e.preventDefault();
 				closeWheel(false);
 			}
-		}, true);
+		}, sigCap);
 	}
 
 	// Native Rust browser-save importer callback
@@ -2148,13 +2350,12 @@
 			}
 		}
 		if (applied > 0) {
-			if (hud) hud.brandLabel.textContent = `Imported ${applied} saves`;
+			if (hud) hud.checkUpdateBtn.textContent = `Imported ${applied}`;
 			setTimeout(() => location.reload(), 650);
 		} else if (overwrite && hud) {
-			const prev = hud.brandLabel.textContent;
-			hud.brandLabel.textContent = "Up to date";
+			hud.checkUpdateBtn.textContent = "Up to date";
 			setTimeout(() => {
-				if (hud) hud.brandLabel.textContent = prev;
+				if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
 			}, 1800);
 		}
 	};
@@ -2202,16 +2403,17 @@
 		}
 		return found;
 	}
-	setTimeout(() => pollLiveOtaVersion(false), 4000);
-	setInterval(() => pollLiveOtaVersion(false), 30000);
+	pollTimeout = setTimeout(() => pollLiveOtaVersion(false), 4000);
+	pollInterval = setInterval(() => pollLiveOtaVersion(false), 30000);
 
 	if (document.readyState === "loading") {
-		document.addEventListener("DOMContentLoaded", mountHud, { once: true });
+		document.addEventListener("DOMContentLoaded", mountHud, { once: true, signal: ac.signal });
 	} else {
 		mountHud();
 	}
 
 	window.__CRYSTAL_COOP__ = {
+		version: MOD_VERSION,
 		state,
 		connectRoom,
 		disconnectRoom,
@@ -2219,6 +2421,8 @@
 		forceReturnMenu,
 		discoverLiveGame,
 		showMapPing,
+		hotUpdateOta,
+		disposeSelf,
 		getHooked: () => hooked,
 		hasGame: () => Boolean(discoverLiveGame()),
 		hasLevel: () => Boolean(liveLevel),

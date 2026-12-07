@@ -12,7 +12,11 @@
 	if (window.__FF2_COOP_V3__) return;
 	window.__FF2_COOP_V3__ = true;
 
-	// ---------- Brave-Style Ad & Tracker Shield (runs at document-start) ----------
+	const ac = new AbortController();
+	const sig = { signal: ac.signal };
+	const sigCap = { capture: true, signal: ac.signal };
+
+	// ---------- Brave-Style Ad & Tracker Shield (install once) ----------
 	const AD_HOST_RE =
 		/(^|\.)(yollamedia\.com|googlesyndication\.com|doubleclick\.net|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|googletagmanager\.com|google-analytics\.com|adfreegames\.com|taboola\.com|outbrain\.com|criteo\.(com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|casalemedia\.com|amazon-adsystem\.com|moatads\.com|2mdn\.net|adsafeprotected\.com|quantserve\.com|scorecardresearch\.com|hotjar\.com|clarity\.ms|adinplay\.com|adsterra\.com|propellerads\.com|popads\.net|mgid\.com|gamemonetize\.com|gamedistribution\.com|fundingchoicesmessages\.google\.com|consent\.cookiebot\.com|cmp\.quantcast\.com|privacy-mgmt\.com|smartadserver\.com|lijit\.com|sharethrough\.com|indexww\.com|33across\.com|yieldmo\.com|bidswitch\.net|id5-sync\.com|gumgum\.com|teads\.tv|prebid\.org|adform\.net|adroll\.com|revcontent\.com|ezoic\.net|playwire\.com|snigelweb\.com|freestar\.com|nitropay\.com|venatusmedia\.com)$/i;
 
@@ -27,6 +31,8 @@
 	}
 
 	function installAdShield() {
+		if (window.__FF2_SHIELD_INSTALLED__) return;
+		window.__FF2_SHIELD_INSTALLED__ = true;
 		try {
 			Object.defineProperty(window, "YMPB", { value: undefined, writable: false, configurable: false });
 		} catch {}
@@ -94,7 +100,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.5.0";
+	const MOD_VERSION = "3.6.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -119,7 +125,7 @@
 			e.preventDefault();
 			toggleFullscreen();
 		}
-	});
+	}, sig);
 
 	// =========================================================================
 	// OUTER PAGE: Unslopped Graphite Top Bar + Cloudflare WebSocket Room
@@ -141,7 +147,10 @@
 		let ws = null;
 		let pingTimer = null;
 		let reconnectTimer = null;
+		let pollTimeout = null;
+		let pollInterval = null;
 		let hud = null;
+		const chatHistory = [];
 
 		function genCode() {
 			const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -190,7 +199,9 @@
 			renderChatVisibility();
 		}
 
-		function connect(role, rawCode) {
+		function connect(role, rawCode, opts) {
+			const preserveChat = Boolean(opts && opts.preserveChat);
+			const savedChatOpen = preserveChat ? state.chatOpen : false;
 			disconnect();
 			const code = String(rawCode || "")
 				.trim()
@@ -199,6 +210,10 @@
 			if (code.length < 3) return;
 			state.role = role;
 			state.roomCode = code;
+			if (preserveChat) {
+				state.chatOpen = savedChatOpen;
+				renderChatVisibility();
+			}
 			localStorage.setItem("ff2_last_room", code);
 			updateHud();
 
@@ -264,6 +279,77 @@
 
 		let pendingSaves = null;
 
+		function disposeOuter(preserveSession) {
+			if (preserveSession) {
+				window.__FF2_HOT_STATE__ = {
+					role: state.role,
+					roomCode: state.roomCode,
+					minimized: state.minimized,
+					chatOpen: state.chatOpen,
+					chatHistory: chatHistory.slice(-60),
+				};
+			}
+			ac.abort();
+			clearTimeout(reconnectTimer);
+			clearInterval(pingTimer);
+			clearTimeout(pollTimeout);
+			clearInterval(pollInterval);
+			if (ws) {
+				try {
+					ws.onopen = null;
+					ws.onmessage = null;
+					ws.onclose = null;
+					ws.close();
+				} catch {}
+				ws = null;
+			}
+			document.getElementById("ff2-coop-hud")?.remove();
+			document.getElementById("ff2-coop-overlay")?.remove();
+			hud = null;
+			chatUi = null;
+			window.__FF2_COOP_V3__ = false;
+		}
+
+		async function hotUpdateOta() {
+			if (state.updateBusy) return;
+			state.updateBusy = true;
+			if (hud) hud.updateBtn.textContent = "Updating...";
+			try {
+				const res = await fetch(`${SERVER_URL}/mod/ff2.js?t=${Date.now()}`, { cache: "no-store" });
+				if (!res.ok) throw new Error(`HTTP ${res.status}`);
+				const code = await res.text();
+				if (!code || code.length < 3000 || !code.includes("__FF2_COOP_V3__")) {
+					throw new Error("Invalid OTA bundle");
+				}
+				const m = code.match(/const\s+MOD_VERSION\s*=\s*"([^"]+)"/);
+				const fetchedVer = m ? m[1] : null;
+				if (fetchedVer && isNewerVer(fetchedVer, MOD_VERSION)) {
+					window.__CC_PENDING_UPDATE__ = null;
+					toFrames({ kind: "hot-reload", code });
+					disposeOuter(true);
+					new Function(code)();
+					return;
+				}
+				if (state.role) {
+					state.updateBusy = false;
+					if (hud) {
+						hud.updateBtn.textContent = "Up to date";
+						setTimeout(() => updateHud(), 1800);
+					}
+					return;
+				}
+				postIpc("apply-update");
+				setTimeout(() => {
+					if (!state.updateBusy || !hud) return;
+					state.updateBusy = false;
+					hud.updateBtn.textContent = "Reopen app";
+				}, 9000);
+			} catch {
+				state.updateBusy = false;
+				if (hud) hud.updateBtn.textContent = `Retry ${state.updateTag || ""}`.trim();
+			}
+		}
+
 		window.addEventListener("message", (ev) => {
 			const d = ev.data;
 			if (!d || !d.__ff2_up) return;
@@ -278,15 +364,20 @@
 				const wasManual = Boolean(pendingSaves?.overwrite);
 				pendingSaves = null;
 				if (d.count > 0) {
-					if (hud) hud.brandLabel.textContent = `Imported ${total} saves`;
+					if (hud) hud.checkUpdateBtn.textContent = `Imported ${total}`;
 					setTimeout(() => {
 						const frame = document.getElementById("gameFrame");
 						if (frame) frame.src = frame.src;
-						setTimeout(() => updateHud(), 1200);
+						setTimeout(() => {
+							if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+							updateHud();
+						}, 1200);
 					}, 500);
 				} else if (wasManual && hud) {
-					hud.brandLabel.textContent = total > 0 ? `Imported ${total} saves` : "Up to date";
-					setTimeout(() => updateHud(), 1800);
+					hud.checkUpdateBtn.textContent = total > 0 ? `Imported ${total}` : "Up to date";
+					setTimeout(() => {
+						if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+					}, 1800);
 				}
 				return;
 			}
@@ -300,7 +391,7 @@
 			if (d.kind === "cursor" || d.kind === "pdown" || d.kind === "pup") {
 				sendNet({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
 			}
-		});
+		}, sig);
 
 		function applyTheaterStyle() {
 			if (document.getElementById("ff2-theater-style")) return;
@@ -316,7 +407,7 @@
 					height: 100vh !important;
 					overflow: hidden !important;
 				}
-				body > :not(main):not(#ff2-coop-hud),
+				body > :not(main):not(#ff2-coop-hud):not(#ff2-coop-overlay),
 				#wrap > :not(.game),
 				.game > .intro,
 				.game > .container > .container,
@@ -413,204 +504,204 @@
 			const host = document.createElement("div");
 			host.id = "ff2-coop-hud";
 			host.style.cssText =
-				"position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;";
+				"position:fixed;top:8px;left:10px;right:10px;z-index:2147483647;pointer-events:none;";
 			const shadow = host.attachShadow({ mode: "open" });
 
 			shadow.innerHTML = `
 				<style>
 					:host {
 						--bg: #141415;
-						--surface: #19191b;
-						--raised: #232325;
-						--hover: #2b2b2e;
-						--hairline: rgba(237, 237, 237, 0.09);
-						--hairline-strong: rgba(237, 237, 237, 0.16);
+						--surface: rgba(20, 20, 22, 0.86);
+						--raised: rgba(38, 38, 42, 0.92);
+						--hover: rgba(52, 52, 58, 0.96);
+						--hairline: rgba(237, 237, 237, 0.11);
+						--hairline-strong: rgba(237, 237, 237, 0.19);
 						--text: #ededed;
 						--secondary: #a1a1a6;
 						--muted: #85858b;
 						--accent: #6b9e78;
 						--ok: #4cc38a;
+						--danger: #f87171;
 						--ease: cubic-bezier(0.22, 1, 0.36, 1);
 						font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 					}
 					* { box-sizing: border-box; }
-					.bar {
-						height: 40px;
-						padding: 4px 8px;
-						border-radius: 10px;
+					.hud-row { display: flex; align-items: center; justify-content: space-between; width: 100%; pointer-events: none; }
+					.pill {
+						pointer-events: auto;
+						height: 32px;
+						padding: 3px 6px;
+						border-radius: 9px;
 						background: var(--surface);
-						border: 1px solid var(--hairline-strong);
-						box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 24px rgba(0,0,0,0.45);
-						display: flex;
-						align-items: center;
-						gap: 6px;
-						color: var(--text);
-						font-size: 13px;
-						user-select: none;
-						white-space: nowrap;
-					}
-					.brand {
+						backdrop-filter: blur(10px);
+						-webkit-backdrop-filter: blur(10px);
+						border: 1px solid var(--hairline);
+						box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 16px rgba(0,0,0,0.42);
 						display: inline-flex;
 						align-items: center;
-						gap: 6px;
-						padding: 0 6px;
-						height: 30px;
-						border-radius: 6px;
-						cursor: pointer;
+						gap: 3px;
 						color: var(--text);
-						font-weight: 500;
-						transition: background-color 140ms var(--ease);
+						font-size: 12px;
+						user-select: none;
+						white-space: nowrap;
+						opacity: 0.84;
+						transition: opacity 150ms var(--ease), border-color 150ms var(--ease);
 					}
-					.brand:hover { background: var(--raised); }
+					.pill:hover, .pill:focus-within { opacity: 1; border-color: var(--hairline-strong); }
+					.brand-btn {
+						width: 24px;
+						height: 24px;
+						padding: 0;
+						border: 0;
+						border-radius: 6px;
+						background: transparent;
+						display: inline-flex;
+						align-items: center;
+						justify-content: center;
+						cursor: pointer;
+					}
+					.brand-btn:hover { background: var(--raised); }
+					.brand-dot { width: 8px; height: 8px; border-radius: 2px; background: var(--accent); flex-shrink: 0; }
 					.ver-btn {
 						height: 24px;
-						padding: 0 7px;
-						border-radius: 5px;
-						border: 1px solid var(--hairline);
-						background: var(--bg);
+						padding: 0 6px;
+						border-radius: 6px;
+						border: 0;
+						background: transparent;
 						color: var(--muted);
 						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 						font-size: 11px;
 						font-weight: 500;
 						font-variant-numeric: tabular-nums;
 					}
-					.ver-btn:hover { color: var(--text); border-color: var(--hairline-strong); background: var(--raised); }
-					.brand-dot {
-						width: 8px;
-						height: 8px;
-						border-radius: 2px;
-						background: var(--accent);
-						flex-shrink: 0;
-					}
-					.sep { width: 1px; height: 18px; background: var(--hairline); margin: 0 2px; }
+					.ver-btn:hover { color: var(--text); background: var(--raised); }
+					.sep { width: 1px; height: 14px; background: var(--hairline); margin: 0 3px; }
 					button {
 						appearance: none;
-						height: 30px;
-						padding: 0 10px;
+						height: 24px;
+						padding: 0 8px;
 						border-radius: 6px;
-						border: 1px solid var(--hairline);
-						background: var(--raised);
-						color: var(--text);
+						border: 1px solid transparent;
+						background: transparent;
+						color: var(--secondary);
 						font: inherit;
-						font-size: 12.5px;
+						font-size: 12px;
 						font-weight: 500;
 						display: inline-flex;
 						align-items: center;
-						gap: 6px;
+						gap: 5px;
 						cursor: pointer;
-						transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 110ms var(--ease);
+						transition: background-color 130ms var(--ease), color 130ms var(--ease), border-color 130ms var(--ease), transform 100ms var(--ease);
 					}
-					button:hover { background: var(--hover); border-color: var(--hairline-strong); }
-					button:active { transform: scale(0.98); }
-					button.icon-only { padding: 0; width: 30px; justify-content: center; color: var(--secondary); }
+					button:hover { background: var(--raised); color: var(--text); }
+					button:active { transform: scale(0.97); }
+					button.icon-only { padding: 0; width: 26px; justify-content: center; color: var(--secondary); }
 					button.icon-only:hover { color: var(--text); }
-					button.primary { background: var(--text); color: var(--bg); border-color: transparent; }
-					button.primary:hover { background: #ffffff; }
-					button.quiet { background: transparent; border-color: transparent; color: var(--secondary); }
-					button.quiet:hover { background: var(--raised); color: var(--text); }
-					button.update { background: var(--raised); border-color: rgba(107,158,120,0.45); color: var(--accent); }
-					input {
-						width: 86px;
-						height: 30px;
-						padding: 0 8px;
-						border-radius: 6px;
-						border: 1px solid var(--hairline);
-						background: var(--bg);
+					button.leave-btn:hover { color: var(--danger); background: rgba(248,113,113,0.12); }
+					button.primary { background: var(--text); color: var(--bg); border-color: transparent; padding: 0 9px; }
+					button.primary:hover { background: #ffffff; color: var(--bg); }
+					button.soft { background: var(--raised); border-color: var(--hairline); color: var(--text); }
+					button.soft:hover { background: var(--hover); border-color: var(--hairline-strong); }
+					button.code-btn {
+						padding: 0 7px;
+						background: rgba(14,14,16,0.7);
+						border-color: var(--hairline);
 						color: var(--text);
 						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-						font-size: 12px;
+						font-size: 11.5px;
+						letter-spacing: 0.06em;
+						font-variant-numeric: tabular-nums;
+					}
+					button.code-btn:hover { background: var(--raised); border-color: var(--hairline-strong); }
+					button.code-btn svg { color: var(--muted); flex-shrink: 0; }
+					button.update { background: rgba(107,158,120,0.16); border-color: rgba(107,158,120,0.45); color: var(--accent); padding: 0 8px; }
+					button.update:hover { background: rgba(107,158,120,0.26); color: #8ec99d; }
+					input {
+						width: 72px;
+						height: 24px;
+						padding: 0 7px;
+						border-radius: 6px;
+						border: 1px solid var(--hairline);
+						background: rgba(14,14,16,0.78);
+						color: var(--text);
+						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+						font-size: 11.5px;
 						font-weight: 500;
 						letter-spacing: 0.06em;
 						text-transform: uppercase;
 						outline: none;
 					}
 					input:focus { border-color: var(--hairline-strong); }
-					.code {
-						height: 30px;
-						padding: 0 10px;
-						border-radius: 6px;
-						background: var(--bg);
-						border: 1px solid var(--hairline);
-						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-						font-size: 12px;
-						font-weight: 500;
-						letter-spacing: 0.06em;
-						color: var(--text);
-						display: inline-flex;
-						align-items: center;
-						font-variant-numeric: tabular-nums;
-					}
 					.status {
 						display: inline-flex;
 						align-items: center;
-						gap: 6px;
-						padding: 0 6px;
+						gap: 5px;
+						padding: 0 5px 0 4px;
 						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-						font-size: 12px;
-						color: var(--muted);
+						font-size: 11.5px;
+						color: var(--secondary);
 						font-variant-numeric: tabular-nums;
 					}
-					.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+					.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
 					.dot.ok { background: var(--ok); }
 					.dot.wait { background: var(--accent); }
-					.row { display: inline-flex; align-items: center; gap: 6px; }
+					.row { display: inline-flex; align-items: center; gap: 3px; }
 					.chat-btn { position: relative; }
-					.unread-dot {
-						position: absolute;
-						top: 4px;
-						right: 4px;
-						width: 6px;
-						height: 6px;
-						border-radius: 50%;
-						background: var(--accent);
-					}
+					.unread-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+					.mini-note { padding: 0 4px; font-size: 11px; color: var(--secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 					[hidden] { display: none !important; }
 				</style>
-				<div class="bar">
-					<span class="brand" id="minToggle" title="Collapse or expand bar">
-						<span class="brand-dot" aria-hidden="true"></span>
-						<span id="brandLabel">Farm Frenzy 2</span>
-					</span>
-					<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
+				<div class="hud-row">
+					<div class="pill" id="leftPill">
+						<button type="button" class="brand-btn" id="minToggle" title="Collapse or expand HUD">
+							<span class="brand-dot" aria-hidden="true"></span>
+						</button>
+						<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
+						<span class="mini-note" id="miniNote" hidden></span>
+						<span class="row" id="leftTools">
+							<span class="sep"></span>
+							<button type="button" class="icon-only" id="focusBtn" title="Center game">
+								<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+							</button>
+							<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
+								<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+							</button>
+							<button type="button" class="icon-only" id="reloadBtn" title="Reload">
+								<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+							</button>
+							<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
+								<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+							</button>
+						</span>
+					</div>
 
-					<span class="row" id="fullWrap">
-						<span class="sep"></span>
-						<button type="button" class="icon-only" id="focusBtn" title="Center game">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-						</button>
-						<button type="button" class="icon-only" id="fsBtn" title="Fullscreen (F11)">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-						</button>
-						<button type="button" class="icon-only" id="reloadBtn" title="Reload">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-						</button>
-						<button type="button" class="icon-only" id="saveSyncBtn" title="Import save progress from your browser">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v10m0 0-3.5-3.5M12 14l3.5-3.5M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-						</button>
-						<span class="sep"></span>
-
+					<div class="pill" id="rightPill">
 						<span class="row" id="idleGroup">
-							<button type="button" class="primary" id="hostBtn">Host room</button>
+							<button type="button" class="primary" id="hostBtn">Host</button>
 							<input id="codeInput" placeholder="Code" maxlength="16" />
-							<button type="button" id="joinBtn">Join</button>
+							<button type="button" class="soft" id="joinBtn">Join</button>
 						</span>
 
 						<span class="row" id="activeGroup" hidden>
-							<span class="code" id="codePill">------</span>
-							<button type="button" class="primary" id="copyBtn">Copy</button>
-							<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Right-click farm to ping">
-								<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-								<span class="unread-dot" id="unreadDot" hidden></span>
-							</button>
 							<span class="status">
 								<span class="dot" id="dot"></span>
 								<span id="statusText">Connecting</span>
 							</span>
-							<button type="button" class="quiet" id="leaveBtn">Leave</button>
+							<button type="button" class="code-btn" id="codeBtn" title="Click to copy room code">
+								<span id="codeText">------</span>
+								<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+							</button>
+							<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Middle or Right-drag farm to ping">
+								<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+								<span class="unread-dot" id="unreadDot" hidden></span>
+							</button>
+							<button type="button" class="icon-only leave-btn" id="leaveBtn" title="Leave room">
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M18 6 6 18M6 6l12 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+							</button>
 						</span>
 
 						<button type="button" class="update" id="updateBtn" hidden>Update</button>
-					</span>
+					</div>
 				</div>
 			`;
 
@@ -623,13 +714,14 @@
 			}
 
 			hud = {
-				brandLabel: shadow.getElementById("brandLabel"),
-				fullWrap: shadow.getElementById("fullWrap"),
+				leftTools: shadow.getElementById("leftTools"),
+				miniNote: shadow.getElementById("miniNote"),
+				rightPill: shadow.getElementById("rightPill"),
 				idleGroup: shadow.getElementById("idleGroup"),
 				activeGroup: shadow.getElementById("activeGroup"),
 				codeInput,
-				codePill: shadow.getElementById("codePill"),
-				copyBtn: shadow.getElementById("copyBtn"),
+				codeBtn: shadow.getElementById("codeBtn"),
+				codeText: shadow.getElementById("codeText"),
 				dot: shadow.getElementById("dot"),
 				statusText: shadow.getElementById("statusText"),
 				updateBtn: shadow.getElementById("updateBtn"),
@@ -647,7 +739,7 @@
 
 			hud.checkUpdateBtn.addEventListener("click", async () => {
 				if (state.updateTag) {
-					hud.updateBtn.click();
+					hotUpdateOta();
 					return;
 				}
 				hud.checkUpdateBtn.textContent = "Checking...";
@@ -693,31 +785,34 @@
 				}
 			});
 
-			hud.copyBtn.addEventListener("click", async () => {
+			hud.codeBtn.addEventListener("click", async () => {
 				if (!state.roomCode) return;
 				try {
 					await navigator.clipboard.writeText(state.roomCode);
-					hud.copyBtn.textContent = "Copied";
+					hud.codeText.textContent = "Copied";
 				} catch {
 					prompt("Room code", state.roomCode);
 				}
 				setTimeout(() => {
-					if (hud) hud.copyBtn.textContent = "Copy";
-				}, 1200);
+					if (hud && state.roomCode) hud.codeText.textContent = state.roomCode;
+				}, 1100);
 			});
 
 			shadow.getElementById("leaveBtn").addEventListener("click", disconnect);
-			hud.updateBtn.addEventListener("click", () => {
-				if (state.updateBusy) return;
-				state.updateBusy = true;
-				hud.updateBtn.textContent = "Updating...";
-				postIpc("apply-update");
-				setTimeout(() => {
-					if (!state.updateBusy || !hud) return;
-					state.updateBusy = false;
-					hud.updateBtn.textContent = "Reopen app";
-				}, 9000);
-			});
+			hud.updateBtn.addEventListener("click", hotUpdateOta);
+
+			const hot = window.__FF2_HOT_STATE__;
+			if (hot) {
+				window.__FF2_HOT_STATE__ = null;
+				if (typeof hot.minimized === "boolean") state.minimized = hot.minimized;
+				if (Array.isArray(hot.chatHistory)) {
+					for (const item of hot.chatHistory) appendChatMessage(item.who, item.text, true);
+				}
+				if (hot.role && hot.roomCode) {
+					state.chatOpen = Boolean(hot.chatOpen);
+					connect(hot.role, hot.roomCode, { preserveChat: true });
+				}
+			}
 
 			updateHud();
 		}
@@ -726,16 +821,19 @@
 			if (!hud) return;
 			const active = Boolean(state.role);
 			if (state.minimized) {
-				hud.fullWrap.hidden = true;
-				hud.brandLabel.textContent = active
-					? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs} ms` : ""}`
-					: "Farm Frenzy 2";
-				return;
+				hud.leftTools.hidden = true;
+				hud.rightPill.hidden = !state.updateTag;
+				hud.idleGroup.hidden = true;
+				hud.activeGroup.hidden = true;
+				hud.miniNote.hidden = !active;
+				if (active) hud.miniNote.textContent = `${state.roomCode}${state.pingMs ? ` · ${state.pingMs}ms` : ""}`;
+			} else {
+				hud.leftTools.hidden = false;
+				hud.miniNote.hidden = true;
+				hud.rightPill.hidden = false;
+				hud.idleGroup.hidden = active;
+				hud.activeGroup.hidden = !active;
 			}
-			hud.fullWrap.hidden = false;
-			hud.brandLabel.textContent = "Farm Frenzy 2";
-			hud.idleGroup.hidden = active;
-			hud.activeGroup.hidden = !active;
 			if (state.updateTag) {
 				hud.updateBtn.hidden = false;
 				if (!state.updateBusy) hud.updateBtn.textContent = `Update ${state.updateTag}`;
@@ -743,10 +841,11 @@
 				hud.updateBtn.hidden = true;
 			}
 			if (active) {
-				hud.codePill.textContent = state.roomCode;
+				if (hud.codeText.textContent !== "Copied") hud.codeText.textContent = state.roomCode;
+				if (hud.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
 				if (state.peerOnline) {
 					hud.dot.className = "dot ok";
-					hud.statusText.textContent = state.pingMs ? `${state.pingMs} ms` : "Synced";
+					hud.statusText.textContent = state.pingMs ? `${state.pingMs}ms` : "Synced";
 				} else if (state.wsConnected) {
 					hud.dot.className = "dot wait";
 					hud.statusText.textContent = state.role === "host" ? "Waiting" : "Joining";
@@ -784,6 +883,8 @@
 		function appendChatMessage(who, text, isSelf) {
 			const clean = String(text || "").trim().slice(0, 220);
 			if (!clean || !chatUi) return;
+			chatHistory.push({ who, text: clean });
+			if (chatHistory.length > 60) chatHistory.shift();
 			const color = isSelf ? "#6b9e78" : "#56a8e8";
 			const row = document.createElement("div");
 			row.className = "msg";
@@ -863,7 +964,7 @@
 					<div class="panel" id="panel" hidden>
 						<div class="phead">
 							<span>Chat</span>
-							<span class="phint">Hold right-click for ping wheel</span>
+							<span class="phint">Scroll or right-drag to ping</span>
 							<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
 						</div>
 						<div class="list" id="list"></div>
@@ -886,11 +987,12 @@
 				e.preventDefault();
 				const txt = chatUi.input.value.trim();
 				chatUi.input.value = "";
-				if (!txt) { closeChat(); return; }
-				const who = state.role === "host" ? "Host" : "Guest";
-				appendChatMessage(who, txt, true);
-				sendNet({ type: "chat", who, text: txt });
-				closeChat();
+				if (txt) {
+					const who = state.role === "host" ? "Host" : "Guest";
+					appendChatMessage(who, txt, true);
+					sendNet({ type: "chat", who, text: txt });
+				}
+				chatUi.input.focus();
 			});
 			for (const ev of ["keydown", "keyup", "keypress"]) {
 				chatUi.input.addEventListener(ev, (e) => {
@@ -898,14 +1000,20 @@
 					if (ev === "keydown" && e.key === "Escape") { e.preventDefault(); closeChat(); }
 				});
 			}
+			window.addEventListener("mousedown", (e) => {
+				const path = e.composedPath ? e.composedPath() : [];
+				const inUi = path.some((el) => el && (el.id === "ff2-coop-hud" || el.id === "ff2-coop-overlay"));
+				if (!inUi && state.chatOpen) chatUi.input.blur();
+			}, sigCap);
 			window.addEventListener("keydown", (e) => {
-				if (e.key === "Enter" && state.role && !state.chatOpen) {
+				if (e.key === "Enter" && state.role) {
 					const ae = document.activeElement;
 					if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
+					if (ae?.shadowRoot?.activeElement?.tagName === "INPUT") return;
 					e.preventDefault();
 					openChat(true);
 				}
-			});
+			}, sig);
 		}
 
 		window.__ccImportSaves = (savesByOrigin, overwrite) => {
@@ -933,8 +1041,10 @@
 			} else if (overwrite) {
 				if (btn) btn.style.opacity = "";
 				if (hud) {
-					hud.brandLabel.textContent = outerCount > 0 ? `Imported ${outerCount} saves` : "Up to date";
-					setTimeout(() => updateHud(), 1800);
+					hud.checkUpdateBtn.textContent = outerCount > 0 ? `Imported ${outerCount}` : "Up to date";
+					setTimeout(() => {
+						if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+					}, 1800);
 				}
 			}
 		};
@@ -989,11 +1099,11 @@
 			}
 			return found;
 		}
-		setTimeout(() => pollLiveOtaVersion(false), 4000);
-		setInterval(() => pollLiveOtaVersion(false), 30000);
+		pollTimeout = setTimeout(() => pollLiveOtaVersion(false), 4000);
+		pollInterval = setInterval(() => pollLiveOtaVersion(false), 30000);
 
 		if (document.readyState === "loading") {
-			document.addEventListener("DOMContentLoaded", mountHud, { once: true });
+			document.addEventListener("DOMContentLoaded", mountHud, { once: true, signal: ac.signal });
 		} else {
 			mountHud();
 		}
@@ -1004,12 +1114,15 @@
 	// INNER GAME IFRAME: Pure DOM 30 Hz Dual-Cursor + Pointer Co-op
 	// =========================================================================
 
-	const innerStyle = document.createElement("style");
-	innerStyle.textContent = `
-		html, body { background: #141415 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
-		ins.adsbygoogle, [id*="google_ads"], [id*="adContainer"], .ympb_target { display: none !important; }
-	`;
-	(document.head || document.documentElement).appendChild(innerStyle);
+	if (!document.getElementById("ff2-inner-style")) {
+		const innerStyle = document.createElement("style");
+		innerStyle.id = "ff2-inner-style";
+		innerStyle.textContent = `
+			html, body { background: #141415 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
+			ins.adsbygoogle, [id*="google_ads"], [id*="adContainer"], .ympb_target { display: none !important; }
+		`;
+		(document.head || document.documentElement).appendChild(innerStyle);
+	}
 
 	let lastCursorAt = 0;
 	let remoteGuard = false;
@@ -1018,6 +1131,7 @@
 	function ensureCursor() {
 		if (friendCursor || !document.body) return friendCursor;
 		const el = document.createElement("div");
+		el.id = "ff2-friend-cursor";
 		el.style.cssText =
 			"position:fixed;top:0;left:0;width:22px;height:22px;pointer-events:none;z-index:2147483647;display:none;will-change:transform;transition:transform 45ms linear;";
 		el.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 3L19 11L12 13L9 20L4 3Z" fill="#6b9e78" stroke="#141415" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:16px;top:14px;background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:4px;padding:1px 5px;font:500 10px system-ui,sans-serif;white-space:nowrap;">Friend</span>`;
@@ -1058,7 +1172,7 @@
 		try {
 			window.top.postMessage({ __ff2_up: true, kind: "cursor", ...pt }, "*");
 		} catch {}
-	}, true);
+	}, sigCap);
 
 	window.addEventListener("pointerdown", (e) => {
 		if (remoteGuard || !e.isTrusted) return;
@@ -1067,7 +1181,7 @@
 		try {
 			window.top.postMessage({ __ff2_up: true, kind: "pdown", ...pt, b: e.button }, "*");
 		} catch {}
-	}, true);
+	}, sigCap);
 
 	window.addEventListener("pointerup", (e) => {
 		if (remoteGuard || !e.isTrusted) return;
@@ -1076,7 +1190,7 @@
 		try {
 			window.top.postMessage({ __ff2_up: true, kind: "pup", ...pt, b: e.button }, "*");
 		} catch {}
-	}, true);
+	}, sigCap);
 
 	const FF2_PINGS = {
 		ping: { label: "Ping", color: "#6b9e78", svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="7" stroke="currentColor" stroke-width="2.4"/><path d="M16 4v5M16 23v5M4 16h5M23 16h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>` },
@@ -1092,6 +1206,7 @@
 	function ensureFarmWheel() {
 		if (ff2Wheel || !document.body) return ff2Wheel;
 		const host = document.createElement("div");
+		host.id = "ff2-wheel-host";
 		host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
 		const sh = host.attachShadow({ mode: "open" });
 		sh.innerHTML = `
@@ -1133,13 +1248,11 @@
 	function showFarmPing(x, y, who, pkind) {
 		const meta = FF2_PINGS[pkind] || FF2_PINGS.ping;
 		const color = pkind && pkind !== "ping" ? meta.color : "#6b9e78";
-		const tagText = pkind && pkind !== "ping" ? `${who || "Ping"} · ${meta.label}` : String(who || "Ping");
 		const wrap = document.createElement("div");
 		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);`;
 		wrap.innerHTML = `
 			<div style="position:absolute;left:-32px;top:-32px;width:64px;height:64px;border-radius:50%;border:2px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.35);opacity:0.95;" data-ring="1"></div>
 			<div style="position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:rgba(20,20,22,0.92);border:2px solid ${color};color:${color};display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,0.55);"><span style="width:22px;height:22px;display:block;">${meta.svg}</span></div>
-			<span style="position:absolute;left:0;top:24px;transform:translateX(-50%);background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:5px;padding:2px 7px;font:500 11px system-ui,sans-serif;white-space:nowrap;">${tagText.replace(/</g, "&lt;")}</span>
 		`;
 		document.body.appendChild(wrap);
 		requestAnimationFrame(() => {
@@ -1179,10 +1292,14 @@
 
 	window.addEventListener("contextmenu", (e) => {
 		if (normCoords(e)) e.preventDefault();
-	}, true);
+	}, sigCap);
+
+	window.addEventListener("auxclick", (e) => {
+		if (e.button === 1 && normCoords(e)) e.preventDefault();
+	}, sigCap);
 
 	window.addEventListener("mousedown", (e) => {
-		if (e.button !== 2 && !(e.button === 0 && e.shiftKey)) return;
+		if (e.button !== 1 && e.button !== 2 && !(e.button === 0 && e.shiftKey)) return;
 		const pt = normCoords(e);
 		if (!pt) return;
 		const w = ensureFarmWheel();
@@ -1198,12 +1315,12 @@
 		w.el.style.top = `${w.ay}px`;
 		w.el.hidden = false;
 		updateFarmWheel(0, 0);
-	}, true);
+	}, sigCap);
 
 	window.addEventListener("mousemove", (e) => {
 		if (!ff2Wheel?.open) return;
 		updateFarmWheel(e.clientX - ff2Wheel.ax, e.clientY - ff2Wheel.ay);
-	}, true);
+	}, sigCap);
 
 	window.addEventListener("mouseup", (e) => {
 		if (!ff2Wheel?.open) return;
@@ -1217,7 +1334,7 @@
 		try {
 			window.top.postMessage({ __ff2_up: true, kind: "ping-mark", ...pt, pkind: kind }, "*");
 		} catch {}
-	}, true);
+	}, sigCap);
 
 	try {
 		window.top.postMessage({ __ff2_up: true, kind: "ready-for-saves" }, "*");
@@ -1226,6 +1343,14 @@
 	window.addEventListener("message", (ev) => {
 		const d = ev.data;
 		if (!d || !d.__ff2_down) return;
+		if (d.kind === "hot-reload" && typeof d.code === "string") {
+			ac.abort();
+			document.getElementById("ff2-wheel-host")?.remove();
+			document.getElementById("ff2-friend-cursor")?.remove();
+			window.__FF2_COOP_V3__ = false;
+			try { new Function(d.code)(); } catch {}
+			return;
+		}
 		if (d.kind === "ping-mark") {
 			const c = document.querySelector("canvas");
 			if (!c) return;
@@ -1288,5 +1413,5 @@
 		} finally {
 			remoteGuard = false;
 		}
-	});
+	}, sig);
 })();
