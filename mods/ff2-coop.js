@@ -100,7 +100,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.7.1";
+	const MOD_VERSION = "3.7.2";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -1447,21 +1447,17 @@
 	function showFarmPing(x, y, who, pkind) {
 		const k = FF2_PINGS[pkind] ? pkind : "ping";
 		const meta = FF2_PINGS[k];
-		const color = k !== "ping" ? meta.color : "#6b9e78";
 		const wrap = document.createElement("div");
-		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);`;
-		wrap.innerHTML = `
-			<div style="position:absolute;left:-38px;top:-38px;width:76px;height:76px;border-radius:50%;border:2.5px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.35);opacity:0.95;" data-ring="1"></div>
-			<div style="position:absolute;left:-24px;top:-24px;width:48px;height:48px;border-radius:50%;background:radial-gradient(circle,rgba(16,16,20,0.72) 0%,rgba(16,16,20,0.22) 65%,transparent 100%);display:flex;align-items:center;justify-content:center;"><img src="${ff2PingUrl(meta.file)}" alt="" draggable="false" style="width:42px;height:42px;object-fit:contain;display:block;filter:drop-shadow(0 3px 10px rgba(0,0,0,0.75)) drop-shadow(0 0 6px ${color});" /></div>
-		`;
+		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%) scale(0.5);opacity:0;transition:transform 180ms cubic-bezier(0.22,1,0.36,1),opacity 180ms;`;
+		wrap.innerHTML = `<img src="${ff2PingUrl(meta.file)}" alt="" draggable="false" style="width:46px;height:46px;object-fit:contain;display:block;filter:drop-shadow(0 3px 8px rgba(0,0,0,0.82));" />`;
 		document.body.appendChild(wrap);
 		if (ff2Sfx[k]) { try { const n = ff2Sfx[k].cloneNode(); n.volume = 0.36; n.play().catch(() => {}); } catch {} }
 		requestAnimationFrame(() => {
-			const r = wrap.querySelector("[data-ring]");
-			if (r) { r.style.transform = "scale(1.55)"; r.style.opacity = "0"; }
+			wrap.style.transform = "translate(-50%,-50%) scale(1)";
+			wrap.style.opacity = "1";
 		});
-		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 2300);
-		setTimeout(() => wrap.remove(), 2700);
+		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 2200);
+		setTimeout(() => wrap.remove(), 2600);
 	}
 
 	function updateFarmWheel(dx, dy) {
@@ -1506,7 +1502,9 @@
 		const w = ensureFarmWheel();
 		if (!w) return;
 		e.preventDefault();
-		w.open = true;
+		w.armed = true;
+		w.open = false;
+		w.selected = "ping";
 		w.ax = Math.max(116, Math.min(window.innerWidth - 116, e.clientX));
 		w.ay = Math.max(116, Math.min(window.innerHeight - 116, e.clientY));
 		w.pt = pt;
@@ -1514,21 +1512,26 @@
 		w.cy = e.clientY;
 		w.el.style.left = `${w.ax}px`;
 		w.el.style.top = `${w.ay}px`;
-		w.el.hidden = false;
-		updateFarmWheel(0, 0);
+		w.el.hidden = true;
 	}, sigCap);
 
 	window.addEventListener("mousemove", (e) => {
-		if (!ff2Wheel?.open) return;
+		if (!ff2Wheel || (!ff2Wheel.armed && !ff2Wheel.open)) return;
+		if (!ff2Wheel.open) {
+			if (Math.hypot(e.clientX - ff2Wheel.cx, e.clientY - ff2Wheel.cy) < 14) return;
+			ff2Wheel.open = true;
+			ff2Wheel.el.hidden = false;
+		}
 		updateFarmWheel(e.clientX - ff2Wheel.ax, e.clientY - ff2Wheel.ay);
 	}, sigCap);
 
 	window.addEventListener("mouseup", (e) => {
-		if (!ff2Wheel?.open) return;
+		if (!ff2Wheel || (!ff2Wheel.armed && !ff2Wheel.open)) return;
 		e.preventDefault();
-		const kind = ff2Wheel.selected || "ping";
+		const kind = ff2Wheel.open ? ff2Wheel.selected || "ping" : "ping";
 		const pt = ff2Wheel.pt;
 		const cx = ff2Wheel.cx, cy = ff2Wheel.cy;
+		ff2Wheel.armed = false;
 		ff2Wheel.open = false;
 		ff2Wheel.el.hidden = true;
 		showFarmPing(cx, cy, "You", kind);

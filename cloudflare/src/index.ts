@@ -166,7 +166,7 @@ export default {
 
 		if (url.pathname === "/api/health") {
 			return Response.json(
-				{ ok: true, service: "crystal-coop", version: "3.7.1" },
+				{ ok: true, service: "crystal-coop", version: "3.7.2" },
 				{ headers: CORS_HEADERS },
 			);
 		}

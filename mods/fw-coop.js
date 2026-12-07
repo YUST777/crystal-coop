@@ -48,7 +48,7 @@
 	}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.7.1";
+	const MOD_VERSION = "3.7.2";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -2189,17 +2189,14 @@
 		const x = box.ox + nx * box.w;
 		const y = box.oy + ny * box.h;
 		const meta = PING_TYPES[kind] || PING_TYPES.ping;
-		const isWater = String(who || "").toLowerCase().includes("water");
-		const color = kind && kind !== "ping" ? meta.color : isWater ? "#56a8e8" : "#d97757";
 		const el = document.createElement("div");
 		el.className = "ping";
 		el.style.left = `${x}px`;
 		el.style.top = `${y}px`;
-		el.style.setProperty("--pcolor", color);
-		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge"><img src="${pingUrl(meta.file)}" alt="" draggable="false" /></span>`;
+		el.innerHTML = `<span class="pbadge"><img src="${pingUrl(meta.file)}" alt="" draggable="false" /></span>`;
 		pingLayer.appendChild(el);
 		playPingChime(kind || "ping");
-		setTimeout(() => el.remove(), 2800);
+		setTimeout(() => el.remove(), 2600);
 	}
 
 	function renderChatVisibility() {
@@ -2305,19 +2302,17 @@
 					position: absolute;
 					left: -24px; top: -24px;
 					width: 48px; height: 48px;
-					border-radius: 50%;
-					background: radial-gradient(circle, rgba(16, 16, 20, 0.72) 0%, rgba(16, 16, 20, 0.25) 65%, transparent 100%);
 					display: flex;
 					align-items: center;
 					justify-content: center;
-					animation: popBadge 2.7s var(--ease) forwards;
+					animation: popBadge 2.5s var(--ease) forwards;
 				}
 				.ping .pbadge img {
-					width: 42px;
-					height: 42px;
+					width: 46px;
+					height: 46px;
 					object-fit: contain;
 					display: block;
-					filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 6px var(--pcolor));
+					filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.82));
 				}
 				.ping .ring {
 					position: absolute;
@@ -2593,7 +2588,10 @@
 			line: sh.getElementById("wheelLine"),
 			center: sh.getElementById("wheelCenter"),
 			slices: Object.fromEntries(WHEEL_KEYS.map((k) => [k, sh.querySelector(`.wslice[data-kind="${k}"]`)])),
+			armed: false,
 			open: false,
+			downX: 0,
+			downY: 0,
 			anchorX: 0,
 			anchorY: 0,
 			nx: 0.5,
@@ -2666,28 +2664,32 @@
 			}
 		}
 
-		function openWheelAt(clientX, clientY) {
+		function armWheelAt(clientX, clientY) {
 			const box = getStageBox();
 			const nx = (clientX - box.ox) / box.w;
 			const ny = (clientY - box.oy) / box.h;
 			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return false;
-			wheelUi.open = true;
+			wheelUi.armed = true;
+			wheelUi.open = false;
+			wheelUi.downX = clientX;
+			wheelUi.downY = clientY;
 			wheelUi.anchorX = Math.max(116, Math.min(window.innerWidth - 116, clientX));
 			wheelUi.anchorY = Math.max(116, Math.min(window.innerHeight - 116, clientY));
 			wheelUi.nx = Math.round(nx * 1000) / 1000;
 			wheelUi.ny = Math.round(ny * 1000) / 1000;
+			wheelUi.selected = "ping";
 			wheelUi.el.style.left = `${wheelUi.anchorX}px`;
 			wheelUi.el.style.top = `${wheelUi.anchorY}px`;
-			wheelUi.el.hidden = false;
-			updateWheelVisual(0, 0);
+			wheelUi.el.hidden = true;
 			return true;
 		}
 
 		function closeWheel(commit) {
-			if (!wheelUi || !wheelUi.open) return;
-			const kind = wheelUi.selected || "ping";
+			if (!wheelUi || (!wheelUi.armed && !wheelUi.open)) return;
+			const kind = wheelUi.open ? wheelUi.selected || "ping" : "ping";
 			const nx = wheelUi.nx;
 			const ny = wheelUi.ny;
+			wheelUi.armed = false;
 			wheelUi.open = false;
 			wheelUi.el.hidden = true;
 			if (commit) {
@@ -2722,25 +2724,30 @@
 			if (!state.role || inUi) return;
 			const isWheelBtn = e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey);
 			if (!isWheelBtn) return;
-			if (openWheelAt(e.clientX, e.clientY)) {
+			if (armWheelAt(e.clientX, e.clientY)) {
 				e.preventDefault();
 				e.stopPropagation();
 			}
 		}, sigCap);
 
 		window.addEventListener("mousemove", (e) => {
-			if (!wheelUi || !wheelUi.open) return;
+			if (!wheelUi || (!wheelUi.armed && !wheelUi.open)) return;
+			if (!wheelUi.open) {
+				if (Math.hypot(e.clientX - wheelUi.downX, e.clientY - wheelUi.downY) < 14) return;
+				wheelUi.open = true;
+				wheelUi.el.hidden = false;
+			}
 			updateWheelVisual(e.clientX - wheelUi.anchorX, e.clientY - wheelUi.anchorY);
 		}, sigCap);
 
 		window.addEventListener("mouseup", (e) => {
-			if (!wheelUi || !wheelUi.open) return;
+			if (!wheelUi || (!wheelUi.armed && !wheelUi.open)) return;
 			e.preventDefault();
 			closeWheel(true);
 		}, sigCap);
 
 		window.addEventListener("keydown", (e) => {
-			if (e.key === "Escape" && wheelUi?.open) {
+			if (e.key === "Escape" && (wheelUi?.open || wheelUi?.armed)) {
 				e.preventDefault();
 				closeWheel(false);
 			}
