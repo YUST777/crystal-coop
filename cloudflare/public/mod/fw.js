@@ -48,7 +48,7 @@
 	}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.7.0";
+	const MOD_VERSION = "3.7.1";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -1034,18 +1034,20 @@
 		updateHud();
 	}
 
-	const immediateNs = findGameNS();
-	if (immediateNs) {
-		installHooks(immediateNs);
-	} else {
-		hookPoll = setInterval(() => {
-			const ns = findGameNS();
-			if (ns) {
-				clearInterval(hookPoll);
-				hookPoll = null;
-				installHooks(ns);
-			}
-		}, 50);
+	function startHookInstall() {
+		const immediateNs = findGameNS();
+		if (immediateNs) {
+			installHooks(immediateNs);
+		} else {
+			hookPoll = setInterval(() => {
+				const ns = findGameNS();
+				if (ns) {
+					clearInterval(hookPoll);
+					hookPoll = null;
+					installHooks(ns);
+				}
+			}, 50);
+		}
 	}
 
 	window.addEventListener("keydown", (e) => {
@@ -1473,9 +1475,14 @@
 			const m = code.match(/const\s+MOD_VERSION\s*=\s*"([^"]+)"/);
 			const fetchedVer = m ? m[1] : null;
 			if (fetchedVer && isNewerVer(fetchedVer, MOD_VERSION)) {
+				const bootFn = new Function(code);
 				window.__CC_PENDING_UPDATE__ = null;
 				disposeSelf(true);
-				new Function(code)();
+				try {
+					bootFn();
+				} catch {
+					location.reload();
+				}
 				return;
 			}
 			// Native-only app update (OTA script is already current): never kick player mid-room!
@@ -2816,6 +2823,7 @@
 	pollTimeout = setTimeout(() => pollLiveOtaVersion(false), 4000);
 	pollInterval = setInterval(() => pollLiveOtaVersion(false), 30000);
 
+	startHookInstall();
 	if (document.readyState === "loading") {
 		document.addEventListener("DOMContentLoaded", mountHud, { once: true, signal: ac.signal });
 	} else {

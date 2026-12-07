@@ -100,7 +100,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.7.0";
+	const MOD_VERSION = "3.7.1";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -489,10 +489,15 @@
 				const m = code.match(/const\s+MOD_VERSION\s*=\s*"([^"]+)"/);
 				const fetchedVer = m ? m[1] : null;
 				if (fetchedVer && isNewerVer(fetchedVer, MOD_VERSION)) {
+					const bootFn = new Function(code);
 					window.__CC_PENDING_UPDATE__ = null;
 					toFrames({ kind: "hot-reload", code });
 					disposeOuter(true);
-					new Function(code)();
+					try {
+						bootFn();
+					} catch {
+						location.reload();
+					}
 					return;
 				}
 				if (state.role) {
