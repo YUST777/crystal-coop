@@ -94,7 +94,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.2.2";
+	const MOD_VERSION = "3.3.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -729,6 +729,21 @@
 			state.updateTag = tag || null;
 			updateHud();
 		};
+
+		async function pollLiveOtaVersion() {
+			try {
+				const res = await fetch(`${SERVER_URL}/api/health?t=${Date.now()}`, { cache: "no-store" });
+				if (!res.ok) return;
+				const data = await res.json();
+				const clean = String(data?.version || "").replace(/^v/i, "");
+				if (clean && clean !== MOD_VERSION && !state.updateTag) {
+					state.updateTag = `v${clean}`;
+					updateHud();
+				}
+			} catch {}
+		}
+		setTimeout(pollLiveOtaVersion, 4000);
+		setInterval(pollLiveOtaVersion, 30000);
 
 		if (document.readyState === "loading") {
 			document.addEventListener("DOMContentLoaded", mountHud, { once: true });

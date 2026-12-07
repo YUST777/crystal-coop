@@ -117,19 +117,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.2.1}"
+          TAG="${GITHUB_REF_NAME:-v3.3.0}"
           ls -lh
           cat << 'NOTES' > release-notes.md
-          Two separate, standalone ad-free desktop apps with Brave-style native ad blocking, automatic browser save progress import, and global auto-updates.
+          Two separate, standalone ad-free desktop apps with 100% Host-authoritative co-op, Brave-style native ad blocking, automatic browser save import, and live in-game auto-updates.
 
           ### Downloads
           - **Fireboy & Watergirl Co-op**: `Fireboy-Watergirl-Coop-win-x64.exe` (Windows) · `Fireboy-Watergirl-Coop-x86_64.AppImage` (Linux)
           - **Farm Frenzy 2 Co-op**: `Farm-Frenzy-2-Coop-win-x64.exe` (Windows) · `Farm-Frenzy-2-Coop-x86_64.AppImage` (Linux)
 
-          ### What's new in v3.2.1
-          - **Fixed desynced "fake door" bug** — Host now authoritatively syncs every lever, button, sliding gate, portal, wind fan, timed pusher, and rotating mirror (`myMechanisms`) so doors and portals never get stuck closed on Guest's screen
-          - **Sleeping dynamic body sync** — open gates, flipped levers, pushed boxes, and pulley platforms stay locked in sync even after coming to rest
-          - **Smooth portal teleports** — 380 ms teleport grace window prevents portal rubber-banding on Guest
+          ### What's new in v3.3.0
+          - **100% True Host-Authoritative Co-op** — Host runs the single authoritative physics simulation for both characters, all portals, all doors/levers/buttons/boxes, and all deaths; Guest sends only raw key inputs and smoothly mirrors Host's exact world (zero portal wedges, zero fake doors, zero fake deaths)
+          - **Live in-game update notifications** — running apps now poll for updates every 30–60s even while you're already playing, popping up `Update vX.Y.Z` right in the top bar automatically
+          - **Live version badge in the HUD** — always shows the active version (e.g. `v3.3.0`) right next to the game title so both players can verify they match
           NOTES
           ASSETS="Fireboy-Watergirl-Coop-win-x64.exe Fireboy-Watergirl-Coop-x86_64.AppImage Farm-Frenzy-2-Coop-win-x64.exe Farm-Frenzy-2-Coop-x86_64.AppImage"
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then

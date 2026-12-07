@@ -41,7 +41,7 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.2.2";
+	const MOD_VERSION = "3.3.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -94,18 +94,30 @@
 	let pingTimer = null;
 	let reconnectTimer = null;
 	let lastWorldSentAt = 0;
-	let lastMeSentAt = 0;
 	let worldTickCount = 0;
 	let mechProtoHooked = false;
 	let remoteMechState = null;
-	let lastMyPos = null;
-	let localTeleportUntil = 0;
 
 	function resetSyncTrackers() {
 		remoteMechState = null;
-		lastMyPos = null;
-		localTeleportUntil = 0;
 		worldTickCount = 0;
+	}
+
+	function parseSemver(v) {
+		const parts = String(v || "")
+			.replace(/^v/i, "")
+			.split(".")
+			.map((n) => parseInt(n, 10) || 0);
+		return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+	}
+
+	function isNewerVer(a, b) {
+		const pa = parseSemver(a);
+		const pb = parseSemver(b);
+		for (let i = 0; i < 3; i++) {
+			if (pa[i] !== pb[i]) return pa[i] > pb[i];
+		}
+		return false;
 	}
 
 	function ensureMechanismHook(lvl) {
@@ -142,12 +154,12 @@
 		return false;
 	}
 
-	function clearStuckPortalMask(lvl, body) {
+	function clearStuckPortalMask(lvl, body, force) {
 		try {
 			const ud = body?.GetUserData?.();
 			if (!ud || !ud.mask) return;
 			const pos = body.GetPosition();
-			if (!isNearAnyPortal(lvl, pos.x, pos.y, 1.8)) {
+			if (force || !isNearAnyPortal(lvl, pos.x, pos.y, 1.8)) {
 				if (lvl.myContactListener && typeof lvl.myContactListener.UnapplyMask === "function") {
 					lvl.myContactListener.UnapplyMask(ud);
 				} else {
@@ -156,14 +168,6 @@
 				}
 			}
 		} catch {}
-	}
-
-	function isRemotePlayerBody(lvl, body) {
-		if (!state.role || !state.peerOnline || !lvl || !body) return false;
-		const myNum = myPlayerNum();
-		if (myNum === 1 && body === lvl.pers2) return true;
-		if (myNum === 2 && body === lvl.pers1) return true;
-		return false;
 	}
 
 	const p1Input = { l: 0, r: 0, u: 0 };
@@ -557,6 +561,11 @@
 			const orig = GP.bound__GameOver;
 			GP.bound__GameOver = function (...args) {
 				liveGame = this;
+				// 100% Host-authoritative: Guest never dies locally from lag/desync;
+				// only Host triggers GameOver and broadcasts it.
+				if (state.role === "guest" && state.peerOnline && !applyingRemoteCmd) {
+					return;
+				}
 				const res = orig.apply(this, args);
 				if (!applyingRemoteCmd && state.role === "host" && state.peerOnline) {
 					sendNet({ type: "cmd", action: "gameover" });
@@ -594,25 +603,15 @@
 		if (typeof LP.bound__transportObject === "function") {
 			const origTp = LP.bound__transportObject;
 			LP.bound__transportObject = function (body, portal, ...rest) {
-				// Only the player who owns this character runs portal teleportation;
-				// prevents double-teleports and getting wedged inside portal walls.
-				if (isRemotePlayerBody(this, body)) return;
+				// 100% Host-authoritative portals: Guest NEVER runs local portal teleports.
+				// Host teleports both players + boxes cleanly and broadcasts instant "tp" snap.
+				if (state.role === "guest" && state.peerOnline) return;
 				const res = origTp.call(this, body, portal, ...rest);
-				if (state.role === "guest" && state.peerOnline) {
-					const myNum = myPlayerNum();
-					const myBody = myNum === 1 ? this.pers1 : this.pers2;
-					if (body === myBody) {
-						localTeleportUntil = performance.now() + 500;
-						const mine = myInputObj();
-						sendNet({
-							type: "me",
-							p: myNum,
-							v: readBodyVec(myBody),
-							l: mine.l,
-							r: mine.r,
-							u: mine.u,
-							tp: 1,
-						});
+				if (state.role === "host" && state.peerOnline) {
+					if (body === this.pers1) {
+						sendNet({ type: "tp", p: 1, v: readBodyVec(this.pers1) });
+					} else if (body === this.pers2) {
+						sendNet({ type: "tp", p: 2, v: readBodyVec(this.pers2) });
 					}
 				}
 				return res;
@@ -622,7 +621,8 @@
 		if (typeof LP.bound__applyPortalForce === "function") {
 			const origForce = LP.bound__applyPortalForce;
 			LP.bound__applyPortalForce = function (body, portal, ...rest) {
-				if (isRemotePlayerBody(this, body)) return;
+				// Guest never runs local portal suction so nobody gets pulled into a portal wall.
+				if (state.role === "guest" && state.peerOnline) return;
 				return origForce.call(this, body, portal, ...rest);
 			};
 		}
@@ -640,14 +640,19 @@
 					this.l_isPressed2 = !!p2Input.l;
 					this.r_isPressed2 = !!p2Input.r;
 					this.u_pressed2 = !!p2Input.u;
+					// Prevent false local death triggers on Guest; Host decides deaths authoritatively.
+					if (state.role === "guest" && state.peerOnline && this.myContactListener) {
+						this.myContactListener.deadFire = false;
+						this.myContactListener.deadWater = false;
+					}
 				}
 
 				const result = orig.call(this, ev);
 
-				if (state.role && state.peerOnline && !this.pause && this.pers1 && this.pers2) {
+				if (state.role === "host" && state.peerOnline && !this.pause && this.pers1 && this.pers2) {
 					const now = performance.now();
-					// 30 Hz high-responsiveness sync (~33ms)
-					if (state.role === "host" && now - lastWorldSentAt >= 33) {
+					// 30 Hz authoritative Host world broadcast (~33ms)
+					if (now - lastWorldSentAt >= 33) {
 						lastWorldSentAt = now;
 						worldTickCount++;
 						const includeSleeping = worldTickCount % 3 === 0;
@@ -681,28 +686,6 @@
 							dyn,
 							mech,
 						});
-					} else if (state.role === "guest") {
-						const myNum = myPlayerNum();
-						const myBody = myNum === 1 ? this.pers1 : this.pers2;
-						const p = myBody.GetPosition();
-						let teleported = false;
-						if (lastMyPos && Math.hypot(p.x - lastMyPos.x, p.y - lastMyPos.y) > 3.0) {
-							localTeleportUntil = now + 380;
-							teleported = true;
-						}
-						lastMyPos = { x: p.x, y: p.y };
-						if (teleported || now - lastMeSentAt >= 33) {
-							lastMeSentAt = now;
-							const mine = myInputObj();
-							sendNet({
-								type: "me",
-								p: myNum,
-								v: readBodyVec(myBody),
-								l: mine.l,
-								r: mine.r,
-								u: mine.u,
-							});
-						}
 					}
 				}
 				return result;
@@ -859,26 +842,25 @@
 
 			const leadSec = Math.min(0.05, (state.pingMs || 24) / 2000);
 
-			if (msg.type === "me" && state.role === "host" && liveLevel && Array.isArray(msg.v)) {
+			// Backwards-compatible: if an older Guest client still sends "me", Host reads ONLY its inputs
+			// and NEVER lets Guest overwrite Host's authoritative physics positions.
+			if (msg.type === "me" && state.role === "host") {
 				const target = msg.p === 1 ? p1Input : p2Input;
-				target.l = msg.l ? 1 : 0;
-				target.r = msg.r ? 1 : 0;
-				target.u = msg.u ? 1 : 0;
+				if (msg.p !== myPlayerNum()) {
+					target.l = msg.l ? 1 : 0;
+					target.r = msg.r ? 1 : 0;
+					target.u = msg.u ? 1 : 0;
+				}
+				return;
+			}
+
+			// Instant Host-authoritative portal teleport snap on Guest
+			if (msg.type === "tp" && state.role === "guest" && liveLevel && Array.isArray(msg.v)) {
 				const body = msg.p === 1 ? liveLevel.pers1 : liveLevel.pers2;
-				const nearPortal = msg.tp || isNearAnyPortal(liveLevel, msg.v[0], msg.v[1], 2.2);
-				applyBodySync(
-					body,
-					msg.v[0],
-					msg.v[1],
-					msg.v[2],
-					msg.v[3],
-					null,
-					msg.tp ? 0.05 : 0.85,
-					msg.tp ? 0.05 : 0.16,
-					msg.tp ? 1.0 : 0.5,
-					nearPortal ? 0 : leadSec,
-				);
-				clearStuckPortalMask(liveLevel, body);
+				if (body) {
+					applyBodySync(body, msg.v[0], msg.v[1], msg.v[2], msg.v[3], null, 0.01, 0.01, 1.0, 0);
+					clearStuckPortalMask(liveLevel, body, true);
+				}
 				return;
 			}
 
@@ -903,40 +885,23 @@
 					remoteMechState = nextMech;
 				}
 
-				const nowMs = performance.now();
-				const myNum = myPlayerNum();
-				const myBody = myNum === 1 ? liveLevel.pers1 : liveLevel.pers2;
-				const myPos = myBody ? myBody.GetPosition() : null;
-				const myNearPortal = myPos ? isNearAnyPortal(liveLevel, myPos.x, myPos.y, 2.2) : false;
-				const allowSelfCorrection = nowMs >= localTeleportUntil && !myNearPortal;
+				// 100% Host-authoritative: Guest smoothly mirrors BOTH players & all bodies from Host.
 				if (Array.isArray(msg.p1)) {
-					if (myNum === 1) {
-						if (allowSelfCorrection) {
-							applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 2.4, 2.4, 1.0, 0);
-						}
-					} else {
-						const np = isNearAnyPortal(liveLevel, msg.p1[0], msg.p1[1], 2.2);
-						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.8, 0.08, 0.55, np ? 0 : leadSec);
-						clearStuckPortalMask(liveLevel, liveLevel.pers1);
-					}
+					const np = isNearAnyPortal(liveLevel, msg.p1[0], msg.p1[1], 2.2);
+					applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.9, 0.06, 0.6, np ? 0 : leadSec);
+					clearStuckPortalMask(liveLevel, liveLevel.pers1, false);
 				}
 				if (Array.isArray(msg.p2)) {
-					if (myNum === 2) {
-						if (allowSelfCorrection) {
-							applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 2.4, 2.4, 1.0, 0);
-						}
-					} else {
-						const np = isNearAnyPortal(liveLevel, msg.p2[0], msg.p2[1], 2.2);
-						applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.8, 0.08, 0.55, np ? 0 : leadSec);
-						clearStuckPortalMask(liveLevel, liveLevel.pers2);
-					}
+					const np = isNearAnyPortal(liveLevel, msg.p2[0], msg.p2[1], 2.2);
+					applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.9, 0.06, 0.6, np ? 0 : leadSec);
+					clearStuckPortalMask(liveLevel, liveLevel.pers2, false);
 				}
 				if (Array.isArray(msg.dyn)) {
 					const bodies = getDynamicBodies(liveLevel);
 					for (const item of msg.dyn) {
 						const b = bodies[item[0]];
 						if (b) {
-							applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.65, 0.05, 0.6, leadSec);
+							applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.65, 0.05, 0.65, leadSec);
 						}
 					}
 				}
@@ -1447,6 +1412,24 @@
 		state.updateTag = tag || null;
 		updateHud();
 	};
+
+	// Live in-game OTA update check every 30s so running apps spot new updates immediately
+	async function pollLiveOtaVersion() {
+		try {
+			const res = await fetch(`${SERVER_URL}/api/health?t=${Date.now()}`, { cache: "no-store" });
+			if (!res.ok) return;
+			const data = await res.json();
+			if (data?.version && isNewerVer(data.version, MOD_VERSION)) {
+				const tag = `v${String(data.version).replace(/^v/i, "")}`;
+				if (!state.updateTag) {
+					state.updateTag = tag;
+					updateHud();
+				}
+			}
+		} catch {}
+	}
+	setTimeout(pollLiveOtaVersion, 4000);
+	setInterval(pollLiveOtaVersion, 30000);
 
 	if (document.readyState === "loading") {
 		document.addEventListener("DOMContentLoaded", mountHud, { once: true });

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -108,9 +108,16 @@ fn load_mod_script(config: &AppConfig, data_dir: &Path) -> String {
         .timeout_read(Duration::from_secs(3))
         .build();
 
+    let cache_bust = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ota_req_url = format!("{}?t={}", config.ota_url, cache_bust);
+
     if let Ok(resp) = agent
-        .get(config.ota_url)
+        .get(&ota_req_url)
         .set("User-Agent", &format!("crystal-coop/{}", config.version))
+        .set("Cache-Control", "no-cache")
         .call()
     {
         if let Ok(body) = resp.into_string() {
@@ -380,7 +387,7 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     let fallback_mod_js = config.fallback_mod_js;
 
     std::thread::spawn(move || {
-        // Give the page a moment to initialize before surfacing any update pill
+        // Check right after startup, then keep checking every 60 seconds while running!
         std::thread::sleep(Duration::from_millis(1200));
         let cfg = AppConfig {
             app_id,
@@ -393,8 +400,15 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
             fallback_mod_js,
             version,
         };
-        if let Some((tag, url)) = check_latest_release(&cfg) {
-            let _ = check_proxy.send_event(UserEvent::UpdateAvailable { tag, url });
+        let mut announced: Option<String> = None;
+        loop {
+            if let Some((tag, url)) = check_latest_release(&cfg) {
+                if announced.as_deref() != Some(tag.as_str()) {
+                    announced = Some(tag.clone());
+                    let _ = check_proxy.send_event(UserEvent::UpdateAvailable { tag, url });
+                }
+            }
+            std::thread::sleep(Duration::from_secs(60));
         }
     });
 
@@ -463,6 +477,20 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
                             }
                         }
                     });
+                } else {
+                    // OTA-only update detected while running: relaunch current binary so it fetches the fresh OTA script!
+                    #[cfg(unix)]
+                    let target = std::env::var_os("APPIMAGE")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| std::env::current_exe().ok());
+                    #[cfg(windows)]
+                    let target = std::env::current_exe().ok();
+                    if let Some(exe) = target {
+                        if Command::new(exe).spawn().is_ok() {
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
                 }
             }
             Event::UserEvent(UserEvent::UpdateFailed) => {
