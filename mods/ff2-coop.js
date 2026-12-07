@@ -674,6 +674,11 @@
 				state.updateBusy = true;
 				hud.updateBtn.textContent = "Updating...";
 				postIpc("apply-update");
+				setTimeout(() => {
+					if (!state.updateBusy || !hud) return;
+					state.updateBusy = false;
+					hud.updateBtn.textContent = "Reopen app";
+				}, 9000);
 			});
 
 			updateHud();
