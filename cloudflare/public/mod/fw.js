@@ -41,7 +41,8 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.2.0";
+	const MOD_VERSION = "3.2.2";
+	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
 		role: null, // "host" | "guest" | null
@@ -116,7 +117,7 @@
 		mechProtoHooked = true;
 		const origCheck = MP.bound__checkState;
 		MP.bound__checkState = function (...args) {
-			if (state.role === "guest" && state.peerOnline && remoteMechState) {
+			if (this._index !== -1 && state.role === "guest" && state.peerOnline && remoteMechState) {
 				const rm = remoteMechState[String(this._index)];
 				if (rm) {
 					this.timedActive = rm.timed;
@@ -127,6 +128,42 @@
 			}
 			return origCheck.apply(this, args);
 		};
+	}
+
+	function isNearAnyPortal(lvl, x, y, radius) {
+		if (!lvl || !Array.isArray(lvl.myPortals)) return false;
+		for (let i = 0; i < lvl.myPortals.length; i++) {
+			const p = lvl.myPortals[i];
+			const pb = p && p.body;
+			if (!pb) continue;
+			const pos = pb.GetPosition();
+			if (Math.hypot(x - pos.x, y - pos.y) <= radius) return true;
+		}
+		return false;
+	}
+
+	function clearStuckPortalMask(lvl, body) {
+		try {
+			const ud = body?.GetUserData?.();
+			if (!ud || !ud.mask) return;
+			const pos = body.GetPosition();
+			if (!isNearAnyPortal(lvl, pos.x, pos.y, 1.8)) {
+				if (lvl.myContactListener && typeof lvl.myContactListener.UnapplyMask === "function") {
+					lvl.myContactListener.UnapplyMask(ud);
+				} else {
+					if (ud.mask.parent) ud.mask.parent.removeChild(ud.mask);
+					ud.mask = null;
+				}
+			}
+		} catch {}
+	}
+
+	function isRemotePlayerBody(lvl, body) {
+		if (!state.role || !state.peerOnline || !lvl || !body) return false;
+		const myNum = myPlayerNum();
+		if (myNum === 1 && body === lvl.pers2) return true;
+		if (myNum === 2 && body === lvl.pers1) return true;
+		return false;
 	}
 
 	const p1Input = { l: 0, r: 0, u: 0 };
@@ -554,6 +591,42 @@
 			};
 		}
 
+		if (typeof LP.bound__transportObject === "function") {
+			const origTp = LP.bound__transportObject;
+			LP.bound__transportObject = function (body, portal, ...rest) {
+				// Only the player who owns this character runs portal teleportation;
+				// prevents double-teleports and getting wedged inside portal walls.
+				if (isRemotePlayerBody(this, body)) return;
+				const res = origTp.call(this, body, portal, ...rest);
+				if (state.role === "guest" && state.peerOnline) {
+					const myNum = myPlayerNum();
+					const myBody = myNum === 1 ? this.pers1 : this.pers2;
+					if (body === myBody) {
+						localTeleportUntil = performance.now() + 500;
+						const mine = myInputObj();
+						sendNet({
+							type: "me",
+							p: myNum,
+							v: readBodyVec(myBody),
+							l: mine.l,
+							r: mine.r,
+							u: mine.u,
+							tp: 1,
+						});
+					}
+				}
+				return res;
+			};
+		}
+
+		if (typeof LP.bound__applyPortalForce === "function") {
+			const origForce = LP.bound__applyPortalForce;
+			LP.bound__applyPortalForce = function (body, portal, ...rest) {
+				if (isRemotePlayerBody(this, body)) return;
+				return origForce.call(this, body, portal, ...rest);
+			};
+		}
+
 		if (typeof LP.bound__Update === "function") {
 			const orig = LP.bound__Update;
 			LP.bound__Update = function (ev) {
@@ -792,7 +865,20 @@
 				target.r = msg.r ? 1 : 0;
 				target.u = msg.u ? 1 : 0;
 				const body = msg.p === 1 ? liveLevel.pers1 : liveLevel.pers2;
-				applyBodySync(body, msg.v[0], msg.v[1], msg.v[2], msg.v[3], null, 0.85, 0.16, 0.5, leadSec);
+				const nearPortal = msg.tp || isNearAnyPortal(liveLevel, msg.v[0], msg.v[1], 2.2);
+				applyBodySync(
+					body,
+					msg.v[0],
+					msg.v[1],
+					msg.v[2],
+					msg.v[3],
+					null,
+					msg.tp ? 0.05 : 0.85,
+					msg.tp ? 0.05 : 0.16,
+					msg.tp ? 1.0 : 0.5,
+					nearPortal ? 0 : leadSec,
+				);
+				clearStuckPortalMask(liveLevel, body);
 				return;
 			}
 
@@ -818,15 +904,20 @@
 				}
 
 				const nowMs = performance.now();
-				const allowSelfCorrection = nowMs >= localTeleportUntil;
 				const myNum = myPlayerNum();
+				const myBody = myNum === 1 ? liveLevel.pers1 : liveLevel.pers2;
+				const myPos = myBody ? myBody.GetPosition() : null;
+				const myNearPortal = myPos ? isNearAnyPortal(liveLevel, myPos.x, myPos.y, 2.2) : false;
+				const allowSelfCorrection = nowMs >= localTeleportUntil && !myNearPortal;
 				if (Array.isArray(msg.p1)) {
 					if (myNum === 1) {
 						if (allowSelfCorrection) {
 							applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 2.4, 2.4, 1.0, 0);
 						}
 					} else {
-						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.8, 0.08, 0.55, leadSec);
+						const np = isNearAnyPortal(liveLevel, msg.p1[0], msg.p1[1], 2.2);
+						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.8, 0.08, 0.55, np ? 0 : leadSec);
+						clearStuckPortalMask(liveLevel, liveLevel.pers1);
 					}
 				}
 				if (Array.isArray(msg.p2)) {
@@ -835,7 +926,9 @@
 							applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 2.4, 2.4, 1.0, 0);
 						}
 					} else {
-						applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.8, 0.08, 0.55, leadSec);
+						const np = isNearAnyPortal(liveLevel, msg.p2[0], msg.p2[1], 2.2);
+						applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.8, 0.08, 0.55, np ? 0 : leadSec);
+						clearStuckPortalMask(liveLevel, liveLevel.pers2);
 					}
 				}
 				if (Array.isArray(msg.dyn)) {
@@ -971,6 +1064,13 @@
 					transition: background-color 140ms var(--ease);
 				}
 				.brand:hover { background: var(--raised); }
+				.ver {
+					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+					font-size: 11px;
+					font-weight: 400;
+					color: var(--muted);
+					font-variant-numeric: tabular-nums;
+				}
 				.brand-dot {
 					width: 8px;
 					height: 8px;
@@ -1069,6 +1169,7 @@
 				<span class="brand" id="minToggle" title="Collapse or expand bar">
 					<span class="brand-dot" aria-hidden="true"></span>
 					<span id="brandLabel">Fireboy &amp; Watergirl</span>
+					<span class="ver" id="verTag">v${MOD_VERSION}</span>
 				</span>
 
 				<span class="row" id="fullWrap">
@@ -1267,7 +1368,7 @@
 			hud.fullWrap.hidden = true;
 			hud.brandLabel.textContent = active
 				? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs} ms` : ""}`
-				: `v${APP_VERSION}`;
+				: "Fireboy & Watergirl";
 			return;
 		}
 

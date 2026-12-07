@@ -94,7 +94,8 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const APP_VERSION = window.__CC_APP_VERSION__ || "3.2.0";
+	const MOD_VERSION = "3.2.2";
+	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
 		if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -446,6 +447,13 @@
 						transition: background-color 140ms var(--ease);
 					}
 					.brand:hover { background: var(--raised); }
+					.ver {
+						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+						font-size: 11px;
+						font-weight: 400;
+						color: var(--muted);
+						font-variant-numeric: tabular-nums;
+					}
 					.brand-dot {
 						width: 8px;
 						height: 8px;
@@ -531,6 +539,7 @@
 					<span class="brand" id="minToggle" title="Collapse or expand bar">
 						<span class="brand-dot" aria-hidden="true"></span>
 						<span id="brandLabel">Farm Frenzy 2</span>
+						<span class="ver" id="verTag">v${MOD_VERSION}</span>
 					</span>
 
 					<span class="row" id="fullWrap">
@@ -652,7 +661,7 @@
 				hud.fullWrap.hidden = true;
 				hud.brandLabel.textContent = active
 					? `${state.roomCode}${state.pingMs ? ` · ${state.pingMs} ms` : ""}`
-					: `v${APP_VERSION}`;
+					: "Farm Frenzy 2";
 				return;
 			}
 			hud.fullWrap.hidden = false;
