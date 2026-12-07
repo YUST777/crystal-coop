@@ -1,6 +1,6 @@
 [package]
 name = "coop-core"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2021"
 description = "Shared native runtime, Brave-style ad shield, secure storage, OTA mod loader, and GitHub auto-updater"
 

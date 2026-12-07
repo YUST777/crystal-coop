@@ -117,7 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.2.0}"
+          TAG="${GITHUB_REF_NAME:-v3.2.1}"
           ls -lh
           cat << 'NOTES' > release-notes.md
           Two separate, standalone ad-free desktop apps with Brave-style native ad blocking, automatic browser save progress import, and global auto-updates.
@@ -126,10 +126,10 @@ jobs:
           - **Fireboy & Watergirl Co-op**: `Fireboy-Watergirl-Coop-win-x64.exe` (Windows) · `Fireboy-Watergirl-Coop-x86_64.AppImage` (Linux)
           - **Farm Frenzy 2 Co-op**: `Farm-Frenzy-2-Coop-win-x64.exe` (Windows) · `Farm-Frenzy-2-Coop-x86_64.AppImage` (Linux)
 
-          ### What's new in v3.2.0
-          - **Automatic browser progress import** — automatically scans your installed browsers (Brave, Brave Origin, Chrome, Chromium, Edge, Vivaldi, Opera) strictly for the game's own `localStorage` progress (including partitioned iframe storage and live `.log` writes) and brings your unlocked levels right into the app
-          - **One-click Sync Save button** — re-sync progress from your browser anytime from the launcher bar
-          - **Built-in Brave-style ad shield & full-window theater mode** — zero pre-rolls, zero sidebar ads, instant game launch
+          ### What's new in v3.2.1
+          - **Fixed desynced "fake door" bug** — Host now authoritatively syncs every lever, button, sliding gate, portal, wind fan, timed pusher, and rotating mirror (`myMechanisms`) so doors and portals never get stuck closed on Guest's screen
+          - **Sleeping dynamic body sync** — open gates, flipped levers, pushed boxes, and pulley platforms stay locked in sync even after coming to rest
+          - **Smooth portal teleports** — 380 ms teleport grace window prevents portal rubber-banding on Guest
           NOTES
           ASSETS="Fireboy-Watergirl-Coop-win-x64.exe Fireboy-Watergirl-Coop-x86_64.AppImage Farm-Frenzy-2-Coop-win-x64.exe Farm-Frenzy-2-Coop-x86_64.AppImage"
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
