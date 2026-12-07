@@ -94,7 +94,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.3.1";
+	const MOD_VERSION = "3.4.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -134,6 +134,8 @@
 			minimized: false,
 			updateTag: window.__CC_PENDING_UPDATE__ || null,
 			updateBusy: false,
+			chatOpen: false,
+			unreadChat: 0,
 		};
 
 		let ws = null;
@@ -181,8 +183,11 @@
 			state.wsConnected = false;
 			state.peerOnline = false;
 			state.pingMs = null;
+			state.chatOpen = false;
+			state.unreadChat = 0;
 			toFrames({ kind: "room-off" });
 			updateHud();
+			renderChatVisibility();
 		}
 
 		function connect(role, rawCode) {
@@ -228,6 +233,10 @@
 					state.peerOnline = false;
 					toFrames({ kind: "peer-left" });
 					updateHud();
+				} else if (msg.type === "chat" && typeof msg.text === "string") {
+					appendChatMessage(msg.who || "Friend", msg.text, false);
+				} else if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
+					toFrames({ kind: "ping-mark", nx: msg.nx, ny: msg.ny, who: msg.who || "Friend" });
 				} else if (
 					msg.type === "cursor" ||
 					msg.type === "pdown" ||
@@ -281,7 +290,13 @@
 				}
 				return;
 			}
-			if (!state.role || !state.peerOnline) return;
+			if (!state.role) return;
+			if (d.kind === "ping-mark" && typeof d.nx === "number" && typeof d.ny === "number") {
+				const who = state.role === "host" ? "Host" : "Guest";
+				sendNet({ type: "ping-mark", nx: d.nx, ny: d.ny, who });
+				return;
+			}
+			if (!state.peerOnline) return;
 			if (d.kind === "cursor" || d.kind === "pdown" || d.kind === "pup") {
 				sendNet({ type: d.kind, nx: d.nx, ny: d.ny, b: d.b });
 			}
@@ -539,6 +554,16 @@
 					.dot.ok { background: var(--ok); }
 					.dot.wait { background: var(--accent); }
 					.row { display: inline-flex; align-items: center; gap: 6px; }
+					.chat-btn { position: relative; }
+					.unread-dot {
+						position: absolute;
+						top: 4px;
+						right: 4px;
+						width: 6px;
+						height: 6px;
+						border-radius: 50%;
+						background: var(--accent);
+					}
 					[hidden] { display: none !important; }
 				</style>
 				<div class="bar">
@@ -573,6 +598,10 @@
 						<span class="row" id="activeGroup" hidden>
 							<span class="code" id="codePill">------</span>
 							<button type="button" class="primary" id="copyBtn">Copy</button>
+							<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Right-click farm to ping">
+								<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+								<span class="unread-dot" id="unreadDot" hidden></span>
+							</button>
 							<span class="status">
 								<span class="dot" id="dot"></span>
 								<span id="statusText">Connecting</span>
@@ -605,7 +634,16 @@
 				statusText: shadow.getElementById("statusText"),
 				updateBtn: shadow.getElementById("updateBtn"),
 				checkUpdateBtn: shadow.getElementById("checkUpdateBtn"),
+				chatBtn: shadow.getElementById("chatBtn"),
+				unreadDot: shadow.getElementById("unreadDot"),
 			};
+
+			hud.chatBtn.addEventListener("click", () => {
+				if (state.chatOpen) closeChat();
+				else openChat(true);
+			});
+
+			mountChatLayer();
 
 			hud.checkUpdateBtn.addEventListener("click", async () => {
 				if (state.updateTag) {
@@ -717,6 +755,157 @@
 					hud.statusText.textContent = "Offline";
 				}
 			}
+		}
+
+		let chatUi = null;
+
+		function renderChatVisibility() {
+			if (!chatUi) return;
+			chatUi.panel.hidden = !state.chatOpen || !state.role;
+			if (hud?.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
+		}
+
+		function openChat(focusInput) {
+			if (!state.role || !chatUi) return;
+			state.chatOpen = true;
+			state.unreadChat = 0;
+			renderChatVisibility();
+			chatUi.toasts.innerHTML = "";
+			if (focusInput) setTimeout(() => chatUi.input.focus(), 10);
+		}
+
+		function closeChat() {
+			if (!chatUi) return;
+			state.chatOpen = false;
+			renderChatVisibility();
+			chatUi.input.blur();
+		}
+
+		function appendChatMessage(who, text, isSelf) {
+			const clean = String(text || "").trim().slice(0, 220);
+			if (!clean || !chatUi) return;
+			const color = isSelf ? "#6b9e78" : "#56a8e8";
+			const row = document.createElement("div");
+			row.className = "msg";
+			const dot = document.createElement("span");
+			dot.className = "mdot";
+			dot.style.background = color;
+			const name = document.createElement("span");
+			name.className = "mwho";
+			name.textContent = `${who}:`;
+			const body = document.createElement("span");
+			body.className = "mtxt";
+			body.textContent = clean;
+			row.append(dot, name, body);
+			chatUi.list.appendChild(row);
+			while (chatUi.list.children.length > 60) chatUi.list.firstChild.remove();
+			chatUi.list.scrollTop = chatUi.list.scrollHeight;
+
+			if (!isSelf && !state.chatOpen) {
+				state.unreadChat++;
+				renderChatVisibility();
+				const toast = document.createElement("button");
+				toast.type = "button";
+				toast.className = "toast";
+				const td = document.createElement("span");
+				td.className = "mdot";
+				td.style.background = color;
+				const tw = document.createElement("span");
+				tw.className = "mwho";
+				tw.textContent = `${who}:`;
+				const tt = document.createElement("span");
+				tt.className = "mtxt";
+				tt.textContent = clean;
+				toast.append(td, tw, tt);
+				toast.addEventListener("click", () => openChat(true));
+				chatUi.toasts.appendChild(toast);
+				while (chatUi.toasts.children.length > 3) chatUi.toasts.firstChild.remove();
+				setTimeout(() => toast.remove(), 4600);
+			}
+		}
+
+		function mountChatLayer() {
+			if (chatUi || !document.body) return;
+			const overlay = document.createElement("div");
+			overlay.id = "ff2-coop-overlay";
+			overlay.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;";
+			const sh = overlay.attachShadow({ mode: "open" });
+			sh.innerHTML = `
+				<style>
+					:host {
+						--bg: #141415; --surface: #19191b; --raised: #232325;
+						--hairline: rgba(237,237,237,0.09); --hairline-strong: rgba(237,237,237,0.16);
+						--text: #ededed; --secondary: #a1a1a6; --muted: #85858b;
+						font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+					}
+					* { box-sizing: border-box; }
+					.dock { position: fixed; left: 14px; bottom: 14px; width: 288px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+					.toasts { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+					.toast { pointer-events: auto; appearance: none; max-width: 288px; padding: 7px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--hairline-strong); box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 20px rgba(0,0,0,0.45); color: var(--text); font: inherit; font-size: 12.5px; display: inline-flex; align-items: baseline; gap: 6px; text-align: left; cursor: pointer; }
+					.panel { pointer-events: auto; background: var(--surface); border: 1px solid var(--hairline-strong); border-radius: 10px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 12px 28px rgba(0,0,0,0.55); display: flex; flex-direction: column; overflow: hidden; }
+					.phead { height: 32px; padding: 0 10px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--secondary); }
+					.phint { font-size: 11px; color: var(--muted); }
+					.pclose { appearance: none; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 4px; border-radius: 4px; }
+					.pclose:hover { background: var(--raised); color: var(--text); }
+					.list { max-height: 156px; min-height: 64px; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+					.msg { font-size: 12.5px; line-height: 1.35; color: var(--text); display: flex; align-items: baseline; gap: 6px; word-break: break-word; }
+					.mdot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; transform: translateY(-1px); }
+					.mwho { font-weight: 500; color: var(--secondary); flex-shrink: 0; }
+					.mtxt { color: var(--text); }
+					.form { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--hairline); background: var(--bg); }
+					.form input { flex: 1; height: 30px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--hairline); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; outline: none; }
+					.form input:focus { border-color: var(--hairline-strong); }
+					.form button { appearance: none; height: 30px; padding: 0 10px; border-radius: 6px; border: 0; background: var(--text); color: var(--bg); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+					[hidden] { display: none !important; }
+				</style>
+				<div class="dock">
+					<div class="toasts" id="toasts"></div>
+					<div class="panel" id="panel" hidden>
+						<div class="phead">
+							<span>Chat</span>
+							<span class="phint">Right-click farm to ping</span>
+							<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
+						</div>
+						<div class="list" id="list"></div>
+						<form class="form" id="chatForm">
+							<input id="chatInput" placeholder="Message..." maxlength="220" autocomplete="off" />
+							<button type="submit">Send</button>
+						</form>
+					</div>
+				</div>
+			`;
+			document.body.appendChild(overlay);
+			chatUi = {
+				panel: sh.getElementById("panel"),
+				list: sh.getElementById("list"),
+				toasts: sh.getElementById("toasts"),
+				input: sh.getElementById("chatInput"),
+			};
+			sh.getElementById("closeChat").addEventListener("click", closeChat);
+			sh.getElementById("chatForm").addEventListener("submit", (e) => {
+				e.preventDefault();
+				const txt = chatUi.input.value.trim();
+				chatUi.input.value = "";
+				if (!txt) { closeChat(); return; }
+				const who = state.role === "host" ? "Host" : "Guest";
+				appendChatMessage(who, txt, true);
+				sendNet({ type: "chat", who, text: txt });
+				closeChat();
+			});
+			for (const ev of ["keydown", "keyup", "keypress"]) {
+				chatUi.input.addEventListener(ev, (e) => {
+					e.stopPropagation();
+					if (ev === "keydown" && e.key === "Escape") { e.preventDefault(); closeChat(); }
+				});
+			}
+			window.addEventListener("keydown", (e) => {
+				if (e.key === "Enter" && state.role && !state.chatOpen) {
+					const ae = document.activeElement;
+					if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
+					e.preventDefault();
+					openChat(true);
+				}
+			});
 		}
 
 		window.__ccImportSaves = (savesByOrigin, overwrite) => {
@@ -889,6 +1078,34 @@
 		} catch {}
 	}, true);
 
+	function showFarmPing(x, y, who) {
+		const color = String(who || "").toLowerCase() === "host" ? "#6b9e78" : "#56a8e8";
+		const wrap = document.createElement("div");
+		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);`;
+		wrap.innerHTML = `
+			<div style="position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;border:2px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.3);opacity:0.95;" data-ring="1"></div>
+			<div style="position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:${color};box-shadow:0 0 0 2px #141415;"></div>
+			<span style="position:absolute;left:12px;top:-11px;background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:5px;padding:2px 6px;font:500 11px system-ui,sans-serif;white-space:nowrap;">${String(who || "Ping").replace(/</g, "&lt;")}</span>
+		`;
+		document.body.appendChild(wrap);
+		requestAnimationFrame(() => {
+			const r = wrap.querySelector("[data-ring]");
+			if (r) { r.style.transform = "scale(1.45)"; r.style.opacity = "0"; }
+		});
+		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 1900);
+		setTimeout(() => wrap.remove(), 2300);
+	}
+
+	window.addEventListener("contextmenu", (e) => {
+		const pt = normCoords(e);
+		if (!pt) return;
+		e.preventDefault();
+		showFarmPing(e.clientX, e.clientY, "You");
+		try {
+			window.top.postMessage({ __ff2_up: true, kind: "ping-mark", ...pt }, "*");
+		} catch {}
+	}, true);
+
 	try {
 		window.top.postMessage({ __ff2_up: true, kind: "ready-for-saves" }, "*");
 	} catch {}
@@ -896,6 +1113,14 @@
 	window.addEventListener("message", (ev) => {
 		const d = ev.data;
 		if (!d || !d.__ff2_down) return;
+		if (d.kind === "ping-mark") {
+			const c = document.querySelector("canvas");
+			if (!c) return;
+			const rect = c.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			showFarmPing(rect.left + d.nx * rect.width, rect.top + d.ny * rect.height, d.who || "Friend");
+			return;
+		}
 		if (d.kind === "import-saves") {
 			let count = 0;
 			const saves = d.saves || {};

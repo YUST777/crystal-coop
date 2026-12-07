@@ -41,7 +41,7 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.3.1";
+	const MOD_VERSION = "3.4.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -55,6 +55,8 @@
 		minimized: false,
 		updateTag: window.__CC_PENDING_UPDATE__ || null,
 		updateBusy: false,
+		chatOpen: false,
+		unreadChat: 0,
 	};
 
 	let NS = null;
@@ -197,6 +199,21 @@
 		if (!state.role) return 0;
 		const hostIsP1 = state.hostChar === "fireboy";
 		return state.role === "host" ? (hostIsP1 ? 1 : 2) : hostIsP1 ? 2 : 1;
+	}
+
+	function myCharName() {
+		return myPlayerNum() === 1 ? "Fireboy" : "Watergirl";
+	}
+
+	function isTypingInHud() {
+		const ae = document.activeElement;
+		if (!ae) return false;
+		if (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") return true;
+		if (ae.shadowRoot?.activeElement) {
+			const sae = ae.shadowRoot.activeElement;
+			if (sae.tagName === "INPUT" || sae.tagName === "TEXTAREA") return true;
+		}
+		return false;
 	}
 
 	function myInputObj() {
@@ -583,6 +600,7 @@
 			const orig = GP.bound__keyPressed;
 			GP.bound__keyPressed = function (ev) {
 				liveGame = this;
+				if (isTypingInHud()) return;
 				if (state.role && ev && MOVE_KEYCODES.has(ev.keyCode)) {
 					heldRawKeys.add(ev.keyCode);
 					recomputeLocalInput();
@@ -596,6 +614,7 @@
 			const orig = GP.bound__keyReleased;
 			GP.bound__keyReleased = function (ev) {
 				liveGame = this;
+				if (isTypingInHud()) return;
 				if (state.role && ev && MOVE_KEYCODES.has(ev.keyCode)) {
 					heldRawKeys.delete(ev.keyCode);
 					recomputeLocalInput();
@@ -727,6 +746,12 @@
 			toggleFullscreen();
 			return;
 		}
+		if (isTypingInHud()) return;
+		if (e.key === "Enter" && state.role) {
+			e.preventDefault();
+			openChat(true);
+			return;
+		}
 		if (!state.role || !liveLevel) return;
 		const first = e.composedPath ? e.composedPath()[0] : e.target;
 		if (first && (first.tagName === "INPUT" || first.tagName === "TEXTAREA")) return;
@@ -769,12 +794,15 @@
 		state.peerOnline = false;
 		state.wsConnected = false;
 		state.pingMs = null;
+		state.chatOpen = false;
+		state.unreadChat = 0;
 		hostRunId = 0;
 		lastHostLevelObj = null;
 		guestRunId = 0;
 		resetInputs();
 		resetSyncTrackers();
 		updateHud();
+		renderChatVisibility();
 	}
 
 	function connectRoom(role, rawCode) {
@@ -846,6 +874,14 @@
 					target.r = msg.r ? 1 : 0;
 					target.u = msg.u ? 1 : 0;
 				}
+				return;
+			}
+			if (msg.type === "chat" && typeof msg.text === "string") {
+				appendChatMessage(msg.who || "Friend", msg.text, false);
+				return;
+			}
+			if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
+				showMapPing(msg.nx, msg.ny, msg.who || "Friend");
 				return;
 			}
 			if (msg.type === "cmd") {
@@ -1167,6 +1203,16 @@
 				.dot.ok { background: var(--ok); }
 				.dot.wait { background: var(--accent); }
 				.row { display: inline-flex; align-items: center; gap: 6px; }
+				.chat-btn { position: relative; }
+				.unread-dot {
+					position: absolute;
+					top: 4px;
+					right: 4px;
+					width: 6px;
+					height: 6px;
+					border-radius: 50%;
+					background: var(--accent);
+				}
 				[hidden] { display: none !important; }
 			</style>
 			<div class="bar">
@@ -1206,6 +1252,10 @@
 						<button type="button" class="primary" id="copyBtn">Copy</button>
 						<button type="button" id="charBtn" title="Swap character (Host)">Fireboy</button>
 						<button type="button" class="quiet" id="remapBtn" title="Any movement keys or strict">Any keys</button>
+						<button type="button" class="icon-only chat-btn" id="chatBtn" title="Chat (Enter) · Right-click map to ping">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+							<span class="unread-dot" id="unreadDot" hidden></span>
+						</button>
 						<span class="status">
 							<span class="dot" id="dot"></span>
 							<span id="statusText">Connecting</span>
@@ -1241,7 +1291,16 @@
 			statusText: shadow.getElementById("statusText"),
 			updateBtn: shadow.getElementById("updateBtn"),
 			checkUpdateBtn: shadow.getElementById("checkUpdateBtn"),
+			chatBtn: shadow.getElementById("chatBtn"),
+			unreadDot: shadow.getElementById("unreadDot"),
 		};
+
+		hud.chatBtn.addEventListener("click", () => {
+			if (state.chatOpen) closeChat();
+			else openChat(true);
+		});
+
+		mountChatAndPingLayer();
 
 		hud.checkUpdateBtn.addEventListener("click", async () => {
 			if (state.updateTag) {
@@ -1419,6 +1478,7 @@
 
 		if (active) {
 			hud.codePill.textContent = state.roomCode;
+			if (hud.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
 			const myNum = myPlayerNum();
 			hud.charBtn.textContent = myNum === 1 ? "Fireboy" : "Watergirl";
 			hud.remapBtn.textContent = state.autoRemap
@@ -1437,6 +1497,399 @@
 				hud.statusText.textContent = "Offline";
 			}
 		}
+	}
+
+	// ---------- In-Game Chat + Map Ping Overlay ----------
+
+	let chatUi = null;
+	let pingLayer = null;
+	let audioCtx = null;
+
+	function playPingChime() {
+		try {
+			const AC = window.AudioContext || window.webkitAudioContext;
+			if (!AC) return;
+			if (!audioCtx) audioCtx = new AC();
+			if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+			const osc = audioCtx.createOscillator();
+			const gain = audioCtx.createGain();
+			osc.type = "sine";
+			const now = audioCtx.currentTime;
+			osc.frequency.setValueAtTime(880, now);
+			osc.frequency.exponentialRampToValueAtTime(1320, now + 0.085);
+			gain.gain.setValueAtTime(0.055, now);
+			gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+			osc.connect(gain);
+			gain.connect(audioCtx.destination);
+			osc.start(now);
+			osc.stop(now + 0.15);
+		} catch {}
+	}
+
+	function getStageBox() {
+		const vw = window.innerWidth;
+		const vh = window.innerHeight;
+		discoverLiveGame();
+		const sw = liveGame?.stage?.stageWidth || 1120;
+		const sh = liveGame?.stage?.stageHeight || 840;
+		const scale = Math.min(vw / sw, vh / sh);
+		const w = sw * scale;
+		const h = sh * scale;
+		return { ox: (vw - w) / 2, oy: (vh - h) / 2, w, h };
+	}
+
+	function showMapPing(nx, ny, who) {
+		if (!pingLayer) return;
+		const box = getStageBox();
+		const x = box.ox + nx * box.w;
+		const y = box.oy + ny * box.h;
+		const isWater = String(who || "").toLowerCase().includes("water");
+		const color = isWater ? "#56a8e8" : "#d97757";
+		const el = document.createElement("div");
+		el.className = "ping";
+		el.style.left = `${x}px`;
+		el.style.top = `${y}px`;
+		el.style.setProperty("--pcolor", color);
+		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="core"></span><span class="tag">${String(who || "Ping").replace(/</g, "&lt;")}</span>`;
+		pingLayer.appendChild(el);
+		playPingChime();
+		setTimeout(() => el.remove(), 2400);
+	}
+
+	function renderChatVisibility() {
+		if (!chatUi) return;
+		chatUi.panel.hidden = !state.chatOpen || !state.role;
+		if (hud?.unreadDot) hud.unreadDot.hidden = state.unreadChat <= 0 || state.chatOpen;
+	}
+
+	function openChat(focusInput) {
+		if (!state.role || !chatUi) return;
+		state.chatOpen = true;
+		state.unreadChat = 0;
+		heldRawKeys.clear();
+		recomputeLocalInput();
+		renderChatVisibility();
+		chatUi.toasts.innerHTML = "";
+		if (focusInput) setTimeout(() => chatUi.input.focus(), 10);
+	}
+
+	function closeChat() {
+		if (!chatUi) return;
+		state.chatOpen = false;
+		renderChatVisibility();
+		chatUi.input.blur();
+		blurHud();
+	}
+
+	function appendChatMessage(who, text, isSelf) {
+		const clean = String(text || "").trim().slice(0, 220);
+		if (!clean || !chatUi) return;
+		const isWater = String(who || "").toLowerCase().includes("water");
+		const color = isWater ? "#56a8e8" : "#d97757";
+
+		const row = document.createElement("div");
+		row.className = "msg";
+		const dot = document.createElement("span");
+		dot.className = "mdot";
+		dot.style.background = color;
+		const name = document.createElement("span");
+		name.className = "mwho";
+		name.textContent = `${who}:`;
+		const body = document.createElement("span");
+		body.className = "mtxt";
+		body.textContent = clean;
+		row.append(dot, name, body);
+		chatUi.list.appendChild(row);
+		while (chatUi.list.children.length > 60) chatUi.list.firstChild.remove();
+		chatUi.list.scrollTop = chatUi.list.scrollHeight;
+
+		if (!isSelf && !state.chatOpen) {
+			state.unreadChat++;
+			renderChatVisibility();
+			const toast = document.createElement("button");
+			toast.type = "button";
+			toast.className = "toast";
+			const td = document.createElement("span");
+			td.className = "mdot";
+			td.style.background = color;
+			const tw = document.createElement("span");
+			tw.className = "mwho";
+			tw.textContent = `${who}:`;
+			const tt = document.createElement("span");
+			tt.className = "mtxt";
+			tt.textContent = clean;
+			toast.append(td, tw, tt);
+			toast.addEventListener("click", () => openChat(true));
+			chatUi.toasts.appendChild(toast);
+			while (chatUi.toasts.children.length > 3) chatUi.toasts.firstChild.remove();
+			setTimeout(() => toast.remove(), 4600);
+		}
+	}
+
+	function mountChatAndPingLayer() {
+		if (chatUi || !document.body) return;
+		const overlay = document.createElement("div");
+		overlay.id = "fw-coop-overlay";
+		overlay.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;";
+		const sh = overlay.attachShadow({ mode: "open" });
+		sh.innerHTML = `
+			<style>
+				:host {
+					--bg: #141415;
+					--surface: #19191b;
+					--raised: #232325;
+					--hairline: rgba(237, 237, 237, 0.09);
+					--hairline-strong: rgba(237, 237, 237, 0.16);
+					--text: #ededed;
+					--secondary: #a1a1a6;
+					--muted: #85858b;
+					--ease: cubic-bezier(0.22, 1, 0.36, 1);
+					font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+				}
+				* { box-sizing: border-box; }
+				#pings { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+				.ping {
+					position: fixed;
+					transform: translate(-50%, -50%);
+					pointer-events: none;
+				}
+				.ping .core {
+					position: absolute;
+					left: -4px; top: -4px;
+					width: 8px; height: 8px;
+					border-radius: 50%;
+					background: var(--pcolor);
+					box-shadow: 0 0 0 2px #141415;
+					animation: fadeOut 2.3s var(--ease) forwards;
+				}
+				.ping .ring {
+					position: absolute;
+					left: -24px; top: -24px;
+					width: 48px; height: 48px;
+					border-radius: 50%;
+					border: 2px solid var(--pcolor);
+					animation: pulseRing 1.15s var(--ease) 2 forwards;
+				}
+				.ping .r2 { animation-delay: 0.22s; }
+				.ping .tag {
+					position: absolute;
+					left: 12px; top: -11px;
+					background: var(--surface);
+					color: var(--text);
+					border: 1px solid var(--hairline-strong);
+					border-radius: 5px;
+					padding: 2px 6px;
+					font-size: 11px;
+					font-weight: 500;
+					white-space: nowrap;
+					box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+					animation: fadeOut 2.3s var(--ease) forwards;
+				}
+				@keyframes pulseRing {
+					0% { transform: scale(0.25); opacity: 0.95; }
+					100% { transform: scale(1.35); opacity: 0; }
+				}
+				@keyframes fadeOut {
+					0%, 75% { opacity: 1; }
+					100% { opacity: 0; }
+				}
+				.dock {
+					position: fixed;
+					left: 14px;
+					bottom: 14px;
+					width: 288px;
+					display: flex;
+					flex-direction: column;
+					gap: 6px;
+					pointer-events: none;
+				}
+				.toasts { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+				.toast {
+					pointer-events: auto;
+					appearance: none;
+					max-width: 288px;
+					padding: 7px 10px;
+					border-radius: 8px;
+					background: var(--surface);
+					border: 1px solid var(--hairline-strong);
+					box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 20px rgba(0,0,0,0.45);
+					color: var(--text);
+					font: inherit;
+					font-size: 12.5px;
+					display: inline-flex;
+					align-items: baseline;
+					gap: 6px;
+					text-align: left;
+					cursor: pointer;
+				}
+				.panel {
+					pointer-events: auto;
+					background: var(--surface);
+					border: 1px solid var(--hairline-strong);
+					border-radius: 10px;
+					box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 12px 28px rgba(0,0,0,0.55);
+					display: flex;
+					flex-direction: column;
+					overflow: hidden;
+				}
+				.phead {
+					height: 32px;
+					padding: 0 10px;
+					border-bottom: 1px solid var(--hairline);
+					display: flex;
+					align-items: center;
+					justify-content: space-between;
+					font-size: 12px;
+					color: var(--secondary);
+				}
+				.phint { font-size: 11px; color: var(--muted); }
+				.pclose {
+					appearance: none;
+					border: 0;
+					background: transparent;
+					color: var(--muted);
+					cursor: pointer;
+					font-size: 14px;
+					padding: 2px 4px;
+					border-radius: 4px;
+				}
+				.pclose:hover { background: var(--raised); color: var(--text); }
+				.list {
+					max-height: 156px;
+					min-height: 64px;
+					overflow-y: auto;
+					padding: 8px 10px;
+					display: flex;
+					flex-direction: column;
+					gap: 5px;
+				}
+				.msg {
+					font-size: 12.5px;
+					line-height: 1.35;
+					color: var(--text);
+					display: flex;
+					align-items: baseline;
+					gap: 6px;
+					word-break: break-word;
+				}
+				.mdot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; transform: translateY(-1px); }
+				.mwho { font-weight: 500; color: var(--secondary); flex-shrink: 0; }
+				.mtxt { color: var(--text); }
+				.form {
+					display: flex;
+					gap: 6px;
+					padding: 8px;
+					border-top: 1px solid var(--hairline);
+					background: var(--bg);
+				}
+				.form input {
+					flex: 1;
+					height: 30px;
+					padding: 0 8px;
+					border-radius: 6px;
+					border: 1px solid var(--hairline);
+					background: var(--surface);
+					color: var(--text);
+					font: inherit;
+					font-size: 12.5px;
+					outline: none;
+				}
+				.form input:focus { border-color: var(--hairline-strong); }
+				.form button {
+					appearance: none;
+					height: 30px;
+					padding: 0 10px;
+					border-radius: 6px;
+					border: 0;
+					background: var(--text);
+					color: var(--bg);
+					font: inherit;
+					font-size: 12px;
+					font-weight: 500;
+					cursor: pointer;
+				}
+				[hidden] { display: none !important; }
+			</style>
+			<div id="pings"></div>
+			<div class="dock">
+				<div class="toasts" id="toasts"></div>
+				<div class="panel" id="panel" hidden>
+					<div class="phead">
+						<span>Chat</span>
+						<span class="phint">Right-click map to ping</span>
+						<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
+					</div>
+					<div class="list" id="list"></div>
+					<form class="form" id="chatForm">
+						<input id="chatInput" placeholder="Message..." maxlength="220" autocomplete="off" />
+						<button type="submit">Send</button>
+					</form>
+				</div>
+			</div>
+		`;
+		document.body.appendChild(overlay);
+		pingLayer = sh.getElementById("pings");
+		chatUi = {
+			panel: sh.getElementById("panel"),
+			list: sh.getElementById("list"),
+			toasts: sh.getElementById("toasts"),
+			input: sh.getElementById("chatInput"),
+		};
+
+		sh.getElementById("closeChat").addEventListener("click", closeChat);
+		sh.getElementById("chatForm").addEventListener("submit", (e) => {
+			e.preventDefault();
+			const txt = chatUi.input.value.trim();
+			chatUi.input.value = "";
+			if (!txt) {
+				closeChat();
+				return;
+			}
+			const who = myCharName();
+			appendChatMessage(who, txt, true);
+			sendNet({ type: "chat", who, text: txt });
+			closeChat();
+		});
+
+		for (const ev of ["keydown", "keyup", "keypress"]) {
+			chatUi.input.addEventListener(ev, (e) => {
+				e.stopPropagation();
+				if (ev === "keydown" && e.key === "Escape") {
+					e.preventDefault();
+					closeChat();
+				}
+			});
+		}
+
+		// Right-click (or Shift+Click) anywhere on the game stage drops a map ping for both players
+		const triggerPingAt = (clientX, clientY) => {
+			if (!state.role) return;
+			const box = getStageBox();
+			const nx = (clientX - box.ox) / box.w;
+			const ny = (clientY - box.oy) / box.h;
+			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+			const who = myCharName();
+			const rx = Math.round(nx * 1000) / 1000;
+			const ry = Math.round(ny * 1000) / 1000;
+			showMapPing(rx, ry, who);
+			sendNet({ type: "ping-mark", nx: rx, ny: ry, who });
+		};
+
+		window.addEventListener("contextmenu", (e) => {
+			if (!state.role) return;
+			const path = e.composedPath ? e.composedPath() : [];
+			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
+			e.preventDefault();
+			triggerPingAt(e.clientX, e.clientY);
+		});
+
+		window.addEventListener("mousedown", (e) => {
+			if (!state.role || !e.shiftKey || e.button !== 0) return;
+			const path = e.composedPath ? e.composedPath() : [];
+			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
+			e.preventDefault();
+			triggerPingAt(e.clientX, e.clientY);
+		}, true);
 	}
 
 	// Native Rust browser-save importer callback
