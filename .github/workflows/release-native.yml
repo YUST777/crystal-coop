@@ -117,7 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v3.3.0}"
+          TAG="${GITHUB_REF_NAME:-v3.3.1}"
           ls -lh
           cat << 'NOTES' > release-notes.md
           Two separate, standalone ad-free desktop apps with 100% Host-authoritative co-op, Brave-style native ad blocking, automatic browser save import, and live in-game auto-updates.
@@ -126,10 +126,10 @@ jobs:
           - **Fireboy & Watergirl Co-op**: `Fireboy-Watergirl-Coop-win-x64.exe` (Windows) · `Fireboy-Watergirl-Coop-x86_64.AppImage` (Linux)
           - **Farm Frenzy 2 Co-op**: `Farm-Frenzy-2-Coop-win-x64.exe` (Windows) · `Farm-Frenzy-2-Coop-x86_64.AppImage` (Linux)
 
-          ### What's new in v3.3.0
-          - **100% True Host-Authoritative Co-op** — Host runs the single authoritative physics simulation for both characters, all portals, all doors/levers/buttons/boxes, and all deaths; Guest sends only raw key inputs and smoothly mirrors Host's exact world (zero portal wedges, zero fake doors, zero fake deaths)
-          - **Live in-game update notifications** — running apps now poll for updates every 30–60s even while you're already playing, popping up `Update vX.Y.Z` right in the top bar automatically
-          - **Live version badge in the HUD** — always shows the active version (e.g. `v3.3.0`) right next to the game title so both players can verify they match
+          ### What's new in v3.3.1
+          - **Synced level restarts** — Host tracks a level run generation (`runId`) on every new level instance (HUD retry, Pause → Retry, Game Over → Retry, or `R` key), so Guest is guaranteed to restart cleanly back to fresh spawn together with Host every time
+          - **Manual Check Update button** — click the version pill (`v3.3.1`) right next to the game title anytime to manually check Cloudflare OTA & GitHub Releases on demand
+          - **100% True Host-Authoritative Co-op** — zero portal wedges, zero fake doors, zero fake deaths
           NOTES
           ASSETS="Fireboy-Watergirl-Coop-win-x64.exe Fireboy-Watergirl-Coop-x86_64.AppImage Farm-Frenzy-2-Coop-win-x64.exe Farm-Frenzy-2-Coop-x86_64.AppImage"
           if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then

@@ -94,7 +94,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.3.0";
+	const MOD_VERSION = "3.3.1";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -447,13 +447,19 @@
 						transition: background-color 140ms var(--ease);
 					}
 					.brand:hover { background: var(--raised); }
-					.ver {
+					.ver-btn {
+						height: 24px;
+						padding: 0 7px;
+						border-radius: 5px;
+						border: 1px solid var(--hairline);
+						background: var(--bg);
+						color: var(--muted);
 						font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 						font-size: 11px;
-						font-weight: 400;
-						color: var(--muted);
+						font-weight: 500;
 						font-variant-numeric: tabular-nums;
 					}
+					.ver-btn:hover { color: var(--text); border-color: var(--hairline-strong); background: var(--raised); }
 					.brand-dot {
 						width: 8px;
 						height: 8px;
@@ -539,8 +545,8 @@
 					<span class="brand" id="minToggle" title="Collapse or expand bar">
 						<span class="brand-dot" aria-hidden="true"></span>
 						<span id="brandLabel">Farm Frenzy 2</span>
-						<span class="ver" id="verTag">v${MOD_VERSION}</span>
 					</span>
+					<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
 
 					<span class="row" id="fullWrap">
 						<span class="sep"></span>
@@ -598,7 +604,26 @@
 				dot: shadow.getElementById("dot"),
 				statusText: shadow.getElementById("statusText"),
 				updateBtn: shadow.getElementById("updateBtn"),
+				checkUpdateBtn: shadow.getElementById("checkUpdateBtn"),
 			};
+
+			hud.checkUpdateBtn.addEventListener("click", async () => {
+				if (state.updateTag) {
+					hud.updateBtn.click();
+					return;
+				}
+				hud.checkUpdateBtn.textContent = "Checking...";
+				postIpc("check-update");
+				const found = await pollLiveOtaVersion(true);
+				if (!found && !state.updateTag) {
+					hud.checkUpdateBtn.textContent = "Latest";
+					setTimeout(() => {
+						if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+					}, 1800);
+				} else {
+					hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+				}
+			});
 
 			shadow.getElementById("minToggle").addEventListener("click", () => {
 				state.minimized = !state.minimized;
@@ -730,20 +755,48 @@
 			updateHud();
 		};
 
-		async function pollLiveOtaVersion() {
+		function isNewerVer(a, b) {
+			const pa = String(a || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+			const pb = String(b || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+			for (let i = 0; i < 3; i++) {
+				if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+			}
+			return false;
+		}
+
+		async function pollLiveOtaVersion(manual) {
+			let found = false;
 			try {
 				const res = await fetch(`${SERVER_URL}/api/health?t=${Date.now()}`, { cache: "no-store" });
-				if (!res.ok) return;
-				const data = await res.json();
-				const clean = String(data?.version || "").replace(/^v/i, "");
-				if (clean && clean !== MOD_VERSION && !state.updateTag) {
-					state.updateTag = `v${clean}`;
-					updateHud();
+				if (res.ok) {
+					const data = await res.json();
+					if (data?.version && isNewerVer(data.version, MOD_VERSION)) {
+						state.updateTag = `v${String(data.version).replace(/^v/i, "")}`;
+						found = true;
+						updateHud();
+					}
 				}
 			} catch {}
+			if (manual && !found) {
+				try {
+					const res = await fetch(
+						`https://api.github.com/repos/YUST777/crystal-coop/releases/latest?t=${Date.now()}`,
+						{ cache: "no-store" },
+					);
+					if (res.ok) {
+						const rel = await res.json();
+						if (rel?.tag_name && isNewerVer(rel.tag_name, APP_VERSION)) {
+							state.updateTag = rel.tag_name;
+							found = true;
+							updateHud();
+						}
+					}
+				} catch {}
+			}
+			return found;
 		}
-		setTimeout(pollLiveOtaVersion, 4000);
-		setInterval(pollLiveOtaVersion, 30000);
+		setTimeout(() => pollLiveOtaVersion(false), 4000);
+		setInterval(() => pollLiveOtaVersion(false), 30000);
 
 		if (document.readyState === "loading") {
 			document.addEventListener("DOMContentLoaded", mountHud, { once: true });

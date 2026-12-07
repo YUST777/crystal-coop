@@ -41,7 +41,7 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.3.0";
+	const MOD_VERSION = "3.3.1";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -97,6 +97,9 @@
 	let worldTickCount = 0;
 	let mechProtoHooked = false;
 	let remoteMechState = null;
+	let hostRunId = 0;
+	let lastHostLevelObj = null;
+	let guestRunId = 0;
 
 	function resetSyncTrackers() {
 		remoteMechState = null;
@@ -536,8 +539,10 @@
 			GP.bound__RetryGame = function (...args) {
 				liveGame = this;
 				const res = orig.apply(this, args);
-				if (!applyingRemoteCmd && state.role && state.peerOnline) {
-					sendNet({ type: "cmd", action: "retry", level: +this.cur_lev });
+				if (!applyingRemoteCmd && state.role === "host" && state.peerOnline) {
+					hostRunId++;
+					lastHostLevelObj = this.m_level || null;
+					sendNet({ type: "cmd", action: "retry", level: +this.cur_lev, run: hostRunId });
 				}
 				return res;
 			};
@@ -650,6 +655,17 @@
 				const result = orig.call(this, ev);
 
 				if (state.role === "host" && state.peerOnline && !this.pause && this.pers1 && this.pers2) {
+					// Detect ANY new level instance (Start, Pause->Retry, GameOver->Retry, R key, HUD retry)
+					if (this !== lastHostLevelObj) {
+						lastHostLevelObj = this;
+						hostRunId++;
+						sendNet({
+							type: "cmd",
+							action: "retry",
+							level: liveGame ? +liveGame.cur_lev : 0,
+							run: hostRunId,
+						});
+					}
 					const now = performance.now();
 					// 30 Hz authoritative Host world broadcast (~33ms)
 					if (now - lastWorldSentAt >= 33) {
@@ -681,6 +697,7 @@
 						sendNet({
 							type: "world",
 							lvl: liveGame ? +liveGame.cur_lev : 0,
+							run: hostRunId,
 							p1: readBodyVec(this.pers1),
 							p2: readBodyVec(this.pers2),
 							dyn,
@@ -752,6 +769,9 @@
 		state.peerOnline = false;
 		state.wsConnected = false;
 		state.pingMs = null;
+		hostRunId = 0;
+		lastHostLevelObj = null;
+		guestRunId = 0;
 		resetInputs();
 		resetSyncTrackers();
 		updateHud();
@@ -829,11 +849,22 @@
 				return;
 			}
 			if (msg.type === "cmd") {
-				if (msg.action === "start" && msg.level) forceStartLevel(msg.level);
-				else if (msg.action === "retry") forceRetry();
-				else if (msg.action === "menu") forceReturnMenu();
-				else if (msg.action === "gameover") forceGameOver();
-				else if (msg.action === "pause" && liveLevel) {
+				if (msg.action === "start" && msg.level) {
+					if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
+					forceStartLevel(msg.level);
+				} else if (msg.action === "retry") {
+					if (typeof msg.run === "number" && msg.run > 0) {
+						if (msg.run === guestRunId && liveLevel && +liveGame?.cur_lev === +msg.level) return;
+						guestRunId = msg.run;
+					}
+					if (msg.level && msg.level > 0) forceStartLevel(msg.level);
+					else forceRetry();
+				} else if (msg.action === "menu") {
+					guestRunId = 0;
+					forceReturnMenu();
+				} else if (msg.action === "gameover") {
+					forceGameOver();
+				} else if (msg.action === "pause" && liveLevel) {
 					liveLevel.pause = Boolean(msg.paused);
 					updateHud();
 				}
@@ -866,7 +897,9 @@
 
 			if (msg.type === "world" && state.role === "guest") {
 				discoverLiveGame();
-				if (msg.lvl > 0 && (!liveLevel || !liveGame || +liveGame.cur_lev !== +msg.lvl)) {
+				const runChanged = typeof msg.run === "number" && msg.run > 0 && msg.run !== guestRunId;
+				if (msg.lvl > 0 && (runChanged || !liveLevel || !liveGame || +liveGame.cur_lev !== +msg.lvl)) {
+					if (typeof msg.run === "number" && msg.run > 0) guestRunId = msg.run;
 					forceStartLevel(msg.lvl);
 					return;
 				}
@@ -1029,13 +1062,19 @@
 					transition: background-color 140ms var(--ease);
 				}
 				.brand:hover { background: var(--raised); }
-				.ver {
+				.ver-btn {
+					height: 24px;
+					padding: 0 7px;
+					border-radius: 5px;
+					border: 1px solid var(--hairline);
+					background: var(--bg);
+					color: var(--muted);
 					font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 					font-size: 11px;
-					font-weight: 400;
-					color: var(--muted);
+					font-weight: 500;
 					font-variant-numeric: tabular-nums;
 				}
+				.ver-btn:hover { color: var(--text); border-color: var(--hairline-strong); background: var(--raised); }
 				.brand-dot {
 					width: 8px;
 					height: 8px;
@@ -1134,8 +1173,8 @@
 				<span class="brand" id="minToggle" title="Collapse or expand bar">
 					<span class="brand-dot" aria-hidden="true"></span>
 					<span id="brandLabel">Fireboy &amp; Watergirl</span>
-					<span class="ver" id="verTag">v${MOD_VERSION}</span>
 				</span>
+				<button type="button" class="ver-btn" id="checkUpdateBtn" title="Click to check for updates">v${MOD_VERSION}</button>
 
 				<span class="row" id="fullWrap">
 					<span class="sep"></span>
@@ -1201,7 +1240,27 @@
 			dot: shadow.getElementById("dot"),
 			statusText: shadow.getElementById("statusText"),
 			updateBtn: shadow.getElementById("updateBtn"),
+			checkUpdateBtn: shadow.getElementById("checkUpdateBtn"),
 		};
+
+		hud.checkUpdateBtn.addEventListener("click", async () => {
+			if (state.updateTag) {
+				hud.updateBtn.click();
+				return;
+			}
+			hud.checkUpdateBtn.textContent = "Checking...";
+			postIpc("check-update");
+			const found = await pollLiveOtaVersion(true);
+			if (!found && !state.updateTag) {
+				hud.checkUpdateBtn.textContent = "Latest";
+				setTimeout(() => {
+					if (hud) hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+				}, 1800);
+			} else {
+				hud.checkUpdateBtn.textContent = `v${MOD_VERSION}`;
+			}
+			blurHud();
+		});
 
 		shadow.getElementById("minToggle").addEventListener("click", () => {
 			state.minimized = !state.minimized;
@@ -1217,7 +1276,11 @@
 		shadow.getElementById("retryBtn").addEventListener("click", () => {
 			forceRetry();
 			if (state.role && state.peerOnline && liveGame) {
-				sendNet({ type: "cmd", action: "retry", level: +liveGame.cur_lev });
+				if (state.role === "host") {
+					hostRunId++;
+					lastHostLevelObj = liveGame.m_level || null;
+				}
+				sendNet({ type: "cmd", action: "retry", level: +liveGame.cur_lev, run: hostRunId });
 			}
 			blurHud();
 		});
@@ -1413,23 +1476,40 @@
 		updateHud();
 	};
 
-	// Live in-game OTA update check every 30s so running apps spot new updates immediately
-	async function pollLiveOtaVersion() {
+	// Live in-game OTA + GitHub update check (runs every 30s and on manual click)
+	async function pollLiveOtaVersion(manual) {
+		let found = false;
 		try {
 			const res = await fetch(`${SERVER_URL}/api/health?t=${Date.now()}`, { cache: "no-store" });
-			if (!res.ok) return;
-			const data = await res.json();
-			if (data?.version && isNewerVer(data.version, MOD_VERSION)) {
-				const tag = `v${String(data.version).replace(/^v/i, "")}`;
-				if (!state.updateTag) {
-					state.updateTag = tag;
+			if (res.ok) {
+				const data = await res.json();
+				if (data?.version && isNewerVer(data.version, MOD_VERSION)) {
+					state.updateTag = `v${String(data.version).replace(/^v/i, "")}`;
+					found = true;
 					updateHud();
 				}
 			}
 		} catch {}
+		if (manual && !found) {
+			try {
+				const res = await fetch(
+					`https://api.github.com/repos/YUST777/crystal-coop/releases/latest?t=${Date.now()}`,
+					{ cache: "no-store" },
+				);
+				if (res.ok) {
+					const rel = await res.json();
+					if (rel?.tag_name && isNewerVer(rel.tag_name, APP_VERSION)) {
+						state.updateTag = rel.tag_name;
+						found = true;
+						updateHud();
+					}
+				}
+			} catch {}
+		}
+		return found;
 	}
-	setTimeout(pollLiveOtaVersion, 4000);
-	setInterval(pollLiveOtaVersion, 30000);
+	setTimeout(() => pollLiveOtaVersion(false), 4000);
+	setInterval(() => pollLiveOtaVersion(false), 30000);
 
 	if (document.readyState === "loading") {
 		document.addEventListener("DOMContentLoaded", mountHud, { once: true });

@@ -1,6 +1,6 @@
 [package]
 name = "farm-frenzy-2-coop"
-version = "3.3.0"
+version = "3.3.1"
 edition = "2021"
 description = "Farm Frenzy 2 — standalone co-op desktop app"
 

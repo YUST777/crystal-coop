@@ -33,6 +33,7 @@ pub struct AppConfig {
 enum UserEvent {
     LoadStartUrl,
     ToggleFullscreen,
+    CheckUpdateNow,
     UpdateAvailable { tag: String, url: String },
     ApplyUpdate,
     UpdateFailed,
@@ -314,6 +315,7 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let ipc_proxy = event_loop.create_proxy();
     let check_proxy = event_loop.create_proxy();
+    let manual_check_proxy = event_loop.create_proxy();
     let update_proxy = event_loop.create_proxy();
     let load_proxy = event_loop.create_proxy();
     let auto_save_proxy = event_loop.create_proxy();
@@ -338,6 +340,9 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
         .with_ipc_handler(move |req| match req.body().as_str() {
             "toggle-fullscreen" => {
                 let _ = ipc_proxy.send_event(UserEvent::ToggleFullscreen);
+            }
+            "check-update" => {
+                let _ = ipc_proxy.send_event(UserEvent::CheckUpdateNow);
             }
             "apply-update" => {
                 let _ = ipc_proxy.send_event(UserEvent::ApplyUpdate);
@@ -449,6 +454,25 @@ pub fn run(config: AppConfig) -> wry::Result<()> {
                 } else {
                     window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                 }
+            }
+            Event::UserEvent(UserEvent::CheckUpdateNow) => {
+                let proxy = manual_check_proxy.clone();
+                std::thread::spawn(move || {
+                    let cfg = AppConfig {
+                        app_id,
+                        title,
+                        game_url,
+                        ota_url,
+                        save_hosts,
+                        asset_name_win: asset_win,
+                        asset_name_linux: asset_linux,
+                        fallback_mod_js,
+                        version,
+                    };
+                    if let Some((tag, url)) = check_latest_release(&cfg) {
+                        let _ = proxy.send_event(UserEvent::UpdateAvailable { tag, url });
+                    }
+                });
             }
             Event::UserEvent(UserEvent::UpdateAvailable { tag, url }) => {
                 if let Ok(tag_json) = serde_json::to_string(&tag) {
