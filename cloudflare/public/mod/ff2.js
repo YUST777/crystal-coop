@@ -94,7 +94,7 @@
 	installAdShield();
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.4.0";
+	const MOD_VERSION = "3.5.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	function postIpc(msg) {
@@ -236,7 +236,7 @@
 				} else if (msg.type === "chat" && typeof msg.text === "string") {
 					appendChatMessage(msg.who || "Friend", msg.text, false);
 				} else if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
-					toFrames({ kind: "ping-mark", nx: msg.nx, ny: msg.ny, who: msg.who || "Friend" });
+					toFrames({ kind: "ping-mark", nx: msg.nx, ny: msg.ny, who: msg.who || "Friend", pkind: msg.kind || "ping" });
 				} else if (
 					msg.type === "cursor" ||
 					msg.type === "pdown" ||
@@ -293,7 +293,7 @@
 			if (!state.role) return;
 			if (d.kind === "ping-mark" && typeof d.nx === "number" && typeof d.ny === "number") {
 				const who = state.role === "host" ? "Host" : "Guest";
-				sendNet({ type: "ping-mark", nx: d.nx, ny: d.ny, who });
+				sendNet({ type: "ping-mark", nx: d.nx, ny: d.ny, who, kind: d.pkind || "ping" });
 				return;
 			}
 			if (!state.peerOnline) return;
@@ -863,7 +863,7 @@
 					<div class="panel" id="panel" hidden>
 						<div class="phead">
 							<span>Chat</span>
-							<span class="phint">Right-click farm to ping</span>
+							<span class="phint">Hold right-click for ping wheel</span>
 							<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
 						</div>
 						<div class="list" id="list"></div>
@@ -1078,31 +1078,144 @@
 		} catch {}
 	}, true);
 
-	function showFarmPing(x, y, who) {
-		const color = String(who || "").toLowerCase() === "host" ? "#6b9e78" : "#56a8e8";
+	const FF2_PINGS = {
+		ping: { label: "Ping", color: "#6b9e78", svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="7" stroke="currentColor" stroke-width="2.4"/><path d="M16 4v5M16 23v5M4 16h5M23 16h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>` },
+		danger: { label: "Danger", color: "#ef4444", angle: -90, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M16 4.5 28 25.5H4L16 4.5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><path d="M16 12v6.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="22.3" r="1.6" fill="currentColor"/></svg>` },
+		omw: { label: "On My Way", color: "#38bdf8", angle: -18, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M6 16h18m0 0-6.5-6.5M24 16l-6.5 6.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 10.5 16.5 16 11 21.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>` },
+		bait: { label: "Bait", color: "#facc15", angle: 54, svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="19" cy="6.5" r="2.7" stroke="currentColor" stroke-width="2.4"/><path d="M19 9.5v10.2c0 3.7-2.8 6.5-6.3 6.5-3.4 0-6.2-2.7-6.2-6.2 0-1.9.7-3.6 2-5.1l2.8 2.8" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.9 7.8 19.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 11v7.8c0 2.5-1.8 4.6-4.2 5.1" stroke="#fef9c3" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/></svg>` },
+		assist: { label: "Assist Me", color: "#4ade80", angle: 126, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M9 26V6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M9 7h14l-3.2 4.8L23 16.5H9V7Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M6 26h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>` },
+		missing: { label: "Missing", color: "#f59e0b", angle: -162, svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M10.5 11.4C10.5 8.2 13 6 16.2 6c3.3 0 5.6 2 5.6 4.8 0 2.1-1.1 3.5-3.2 4.7-1.7 1-2.5 1.8-2.5 3.6v.9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="16.1" cy="24.5" r="2.1" fill="currentColor"/></svg>` },
+	};
+	const FF2_WKEYS = ["danger", "omw", "bait", "assist", "missing"];
+	let ff2Wheel = null;
+
+	function ensureFarmWheel() {
+		if (ff2Wheel || !document.body) return ff2Wheel;
+		const host = document.createElement("div");
+		host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+		const sh = host.attachShadow({ mode: "open" });
+		sh.innerHTML = `
+			<style>
+				* { box-sizing: border-box; font-family: system-ui,-apple-system,sans-serif; }
+				.wheel { position:fixed; width:216px; height:216px; margin-left:-108px; margin-top:-108px; border-radius:50%; background:rgba(20,20,22,0.92); border:1px solid rgba(237,237,237,0.18); box-shadow:0 16px 40px rgba(0,0,0,0.65); }
+				.wslice { position:absolute; width:56px; height:56px; margin-left:-28px; margin-top:-28px; border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:var(--scolor); opacity:0.72; transform:scale(0.94); transition:transform 90ms,opacity 90ms; }
+				.wslice svg { width:28px; height:28px; display:block; }
+				.wslice span { font-size:9.5px; font-weight:600; color:#a1a1a6; white-space:nowrap; }
+				.wslice.active { opacity:1; transform:scale(1.14); background:rgba(255,255,255,0.07); }
+				.wslice.active span { color:#ededed; }
+				.wcenter { position:absolute; left:50%; top:50%; width:58px; height:58px; margin-left:-29px; margin-top:-29px; border-radius:50%; background:#19191b; border:1.5px solid rgba(237,237,237,0.2); display:flex; align-items:center; justify-content:center; text-align:center; font-size:10px; font-weight:600; color:#ededed; }
+				[hidden] { display:none !important; }
+			</style>
+			<div class="wheel" id="wheel" hidden>
+				<svg style="position:absolute;inset:0;width:216px;height:216px;" viewBox="0 0 216 216" fill="none">
+					<line id="wline" x1="108" y1="108" x2="108" y2="108" stroke="#ededed" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+				</svg>
+				${FF2_WKEYS.map((k) => {
+					const m = FF2_PINGS[k];
+					const r = (m.angle * Math.PI) / 180;
+					return `<div class="wslice" data-kind="${k}" style="left:${Math.round(108 + Math.cos(r) * 72)}px;top:${Math.round(108 + Math.sin(r) * 72)}px;--scolor:${m.color}">${m.svg}<span>${m.label}</span></div>`;
+				}).join("")}
+				<div class="wcenter" id="wcenter">Ping</div>
+			</div>
+		`;
+		document.body.appendChild(host);
+		ff2Wheel = {
+			el: sh.getElementById("wheel"),
+			line: sh.getElementById("wline"),
+			center: sh.getElementById("wcenter"),
+			slices: Object.fromEntries(FF2_WKEYS.map((k) => [k, sh.querySelector(`.wslice[data-kind="${k}"]`)])),
+			open: false,
+			ax: 0, ay: 0, pt: null, selected: "ping",
+		};
+		return ff2Wheel;
+	}
+
+	function showFarmPing(x, y, who, pkind) {
+		const meta = FF2_PINGS[pkind] || FF2_PINGS.ping;
+		const color = pkind && pkind !== "ping" ? meta.color : "#6b9e78";
+		const tagText = pkind && pkind !== "ping" ? `${who || "Ping"} · ${meta.label}` : String(who || "Ping");
 		const wrap = document.createElement("div");
 		wrap.style.cssText = `position:fixed;left:${x}px;top:${y}px;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%);`;
 		wrap.innerHTML = `
-			<div style="position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;border:2px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.3);opacity:0.95;" data-ring="1"></div>
-			<div style="position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:50%;background:${color};box-shadow:0 0 0 2px #141415;"></div>
-			<span style="position:absolute;left:12px;top:-11px;background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:5px;padding:2px 6px;font:500 11px system-ui,sans-serif;white-space:nowrap;">${String(who || "Ping").replace(/</g, "&lt;")}</span>
+			<div style="position:absolute;left:-32px;top:-32px;width:64px;height:64px;border-radius:50%;border:2px solid ${color};transition:transform 950ms cubic-bezier(0.22,1,0.36,1),opacity 950ms cubic-bezier(0.22,1,0.36,1);transform:scale(0.35);opacity:0.95;" data-ring="1"></div>
+			<div style="position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:rgba(20,20,22,0.92);border:2px solid ${color};color:${color};display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,0.55);"><span style="width:22px;height:22px;display:block;">${meta.svg}</span></div>
+			<span style="position:absolute;left:0;top:24px;transform:translateX(-50%);background:#19191b;color:#ededed;border:1px solid rgba(237,237,237,0.16);border-radius:5px;padding:2px 7px;font:500 11px system-ui,sans-serif;white-space:nowrap;">${tagText.replace(/</g, "&lt;")}</span>
 		`;
 		document.body.appendChild(wrap);
 		requestAnimationFrame(() => {
 			const r = wrap.querySelector("[data-ring]");
-			if (r) { r.style.transform = "scale(1.45)"; r.style.opacity = "0"; }
+			if (r) { r.style.transform = "scale(1.5)"; r.style.opacity = "0"; }
 		});
-		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 1900);
-		setTimeout(() => wrap.remove(), 2300);
+		setTimeout(() => { wrap.style.transition = "opacity 350ms"; wrap.style.opacity = "0"; }, 2300);
+		setTimeout(() => wrap.remove(), 2700);
+	}
+
+	function updateFarmWheel(dx, dy) {
+		const w = ff2Wheel;
+		if (!w) return;
+		let sel = "ping";
+		if (Math.hypot(dx, dy) >= 26) {
+			const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+			let best = "danger", bestDiff = 999;
+			for (const k of FF2_WKEYS) {
+				let diff = Math.abs(deg - FF2_PINGS[k].angle);
+				if (diff > 180) diff = 360 - diff;
+				if (diff < bestDiff) { bestDiff = diff; best = k; }
+			}
+			sel = best;
+		}
+		w.selected = sel;
+		const m = FF2_PINGS[sel];
+		const dist = Math.min(62, Math.hypot(dx, dy));
+		const ang = Math.atan2(dy, dx);
+		w.line.setAttribute("x2", String(Math.round(108 + Math.cos(ang) * dist)));
+		w.line.setAttribute("y2", String(Math.round(108 + Math.sin(ang) * dist)));
+		w.line.setAttribute("stroke", m.color);
+		w.center.textContent = m.label;
+		w.center.style.borderColor = sel === "ping" ? "rgba(237,237,237,0.2)" : m.color;
+		w.center.style.color = sel === "ping" ? "#ededed" : m.color;
+		for (const k of FF2_WKEYS) w.slices[k].classList.toggle("active", k === sel);
 	}
 
 	window.addEventListener("contextmenu", (e) => {
+		if (normCoords(e)) e.preventDefault();
+	}, true);
+
+	window.addEventListener("mousedown", (e) => {
+		if (e.button !== 2 && !(e.button === 0 && e.shiftKey)) return;
 		const pt = normCoords(e);
 		if (!pt) return;
+		const w = ensureFarmWheel();
+		if (!w) return;
 		e.preventDefault();
-		showFarmPing(e.clientX, e.clientY, "You");
+		w.open = true;
+		w.ax = Math.max(116, Math.min(window.innerWidth - 116, e.clientX));
+		w.ay = Math.max(116, Math.min(window.innerHeight - 116, e.clientY));
+		w.pt = pt;
+		w.cx = e.clientX;
+		w.cy = e.clientY;
+		w.el.style.left = `${w.ax}px`;
+		w.el.style.top = `${w.ay}px`;
+		w.el.hidden = false;
+		updateFarmWheel(0, 0);
+	}, true);
+
+	window.addEventListener("mousemove", (e) => {
+		if (!ff2Wheel?.open) return;
+		updateFarmWheel(e.clientX - ff2Wheel.ax, e.clientY - ff2Wheel.ay);
+	}, true);
+
+	window.addEventListener("mouseup", (e) => {
+		if (!ff2Wheel?.open) return;
+		e.preventDefault();
+		const kind = ff2Wheel.selected || "ping";
+		const pt = ff2Wheel.pt;
+		const cx = ff2Wheel.cx, cy = ff2Wheel.cy;
+		ff2Wheel.open = false;
+		ff2Wheel.el.hidden = true;
+		showFarmPing(cx, cy, "You", kind);
 		try {
-			window.top.postMessage({ __ff2_up: true, kind: "ping-mark", ...pt }, "*");
+			window.top.postMessage({ __ff2_up: true, kind: "ping-mark", ...pt, pkind: kind }, "*");
 		} catch {}
 	}, true);
 
@@ -1118,7 +1231,7 @@
 			if (!c) return;
 			const rect = c.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
-			showFarmPing(rect.left + d.nx * rect.width, rect.top + d.ny * rect.height, d.who || "Friend");
+			showFarmPing(rect.left + d.nx * rect.width, rect.top + d.ny * rect.height, d.who || "Friend", d.pkind || "ping");
 			return;
 		}
 		if (d.kind === "import-saves") {

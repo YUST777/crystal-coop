@@ -41,7 +41,7 @@
 	} catch {}
 
 	const SERVER_URL = "https://crystal-coop.yousefmsmsallah.workers.dev";
-	const MOD_VERSION = "3.4.0";
+	const MOD_VERSION = "3.5.0";
 	const APP_VERSION = window.__CC_APP_VERSION__ || MOD_VERSION;
 
 	const state = {
@@ -881,7 +881,7 @@
 				return;
 			}
 			if (msg.type === "ping-mark" && typeof msg.nx === "number" && typeof msg.ny === "number") {
-				showMapPing(msg.nx, msg.ny, msg.who || "Friend");
+				showMapPing(msg.nx, msg.ny, msg.who || "Friend", msg.kind || "ping");
 				return;
 			}
 			if (msg.type === "cmd") {
@@ -1499,30 +1499,81 @@
 		}
 	}
 
-	// ---------- In-Game Chat + Map Ping Overlay ----------
+	// ---------- League-Style Radial Ping Wheel + In-Game Chat ----------
+
+	const PING_TYPES = {
+		ping: {
+			label: "Ping",
+			color: "#d97757",
+			svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="7" stroke="currentColor" stroke-width="2.4"/><path d="M16 4v5M16 23v5M4 16h5M23 16h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>`,
+		},
+		danger: {
+			label: "Danger",
+			color: "#ef4444",
+			angle: -90,
+			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M16 4.5 28 25.5H4L16 4.5Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><path d="M16 12v6.5" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="22.3" r="1.6" fill="currentColor"/></svg>`,
+		},
+		omw: {
+			label: "On My Way",
+			color: "#38bdf8",
+			angle: -18,
+			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M6 16h18m0 0-6.5-6.5M24 16l-6.5 6.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 10.5 16.5 16 11 21.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>`,
+		},
+		bait: {
+			label: "Bait",
+			color: "#facc15",
+			angle: 54,
+			// Classic old LoL golden fishing hook ping (top eyelet, curved J-shank, barbed hook point)
+			svg: `<svg viewBox="0 0 32 32" fill="none"><circle cx="19" cy="6.5" r="2.7" stroke="currentColor" stroke-width="2.4"/><path d="M19 9.5v10.2c0 3.7-2.8 6.5-6.3 6.5-3.4 0-6.2-2.7-6.2-6.2 0-1.9.7-3.6 2-5.1l2.8 2.8" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.9 7.8 19.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M19 11v7.8c0 2.5-1.8 4.6-4.2 5.1" stroke="#fef9c3" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/></svg>`,
+		},
+		assist: {
+			label: "Assist Me",
+			color: "#4ade80",
+			angle: 126,
+			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M9 26V6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M9 7h14l-3.2 4.8L23 16.5H9V7Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M6 26h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+		},
+		missing: {
+			label: "Missing",
+			color: "#f59e0b",
+			angle: -162,
+			svg: `<svg viewBox="0 0 32 32" fill="none"><path d="M10.5 11.4C10.5 8.2 13 6 16.2 6c3.3 0 5.6 2 5.6 4.8 0 2.1-1.1 3.5-3.2 4.7-1.7 1-2.5 1.8-2.5 3.6v.9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="16.1" cy="24.5" r="2.1" fill="currentColor"/></svg>`,
+		},
+	};
+	const WHEEL_KEYS = ["danger", "omw", "bait", "assist", "missing"];
 
 	let chatUi = null;
 	let pingLayer = null;
+	let wheelUi = null;
 	let audioCtx = null;
 
-	function playPingChime() {
+	function playPingChime(kind) {
 		try {
 			const AC = window.AudioContext || window.webkitAudioContext;
 			if (!AC) return;
 			if (!audioCtx) audioCtx = new AC();
 			if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-			const osc = audioCtx.createOscillator();
-			const gain = audioCtx.createGain();
-			osc.type = "sine";
 			const now = audioCtx.currentTime;
-			osc.frequency.setValueAtTime(880, now);
-			osc.frequency.exponentialRampToValueAtTime(1320, now + 0.085);
-			gain.gain.setValueAtTime(0.055, now);
-			gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-			osc.connect(gain);
-			gain.connect(audioCtx.destination);
-			osc.start(now);
-			osc.stop(now + 0.15);
+			const seqs = {
+				danger: { wave: "sawtooth", notes: [[740, 0, 0.08], [520, 0.09, 0.14]], vol: 0.04 },
+				omw: { wave: "sine", notes: [[587, 0, 0.07], [880, 0.06, 0.08], [1175, 0.12, 0.12]], vol: 0.055 },
+				bait: { wave: "triangle", notes: [[440, 0, 0.07], [660, 0.07, 0.08], [990, 0.14, 0.13]], vol: 0.065 },
+				assist: { wave: "sine", notes: [[523, 0, 0.08], [784, 0.08, 0.14]], vol: 0.055 },
+				missing: { wave: "sine", notes: [[698, 0, 0.07], [988, 0.07, 0.08], [830, 0.15, 0.13]], vol: 0.06 },
+				ping: { wave: "sine", notes: [[880, 0, 0.06], [1240, 0.06, 0.1]], vol: 0.05 },
+			};
+			const cfg = seqs[kind] || seqs.ping;
+			for (const [freq, start, dur] of cfg.notes) {
+				const osc = audioCtx.createOscillator();
+				const gain = audioCtx.createGain();
+				osc.type = cfg.wave;
+				osc.frequency.setValueAtTime(freq, now + start);
+				gain.gain.setValueAtTime(cfg.vol, now + start);
+				gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+				osc.connect(gain);
+				gain.connect(audioCtx.destination);
+				osc.start(now + start);
+				osc.stop(now + start + dur + 0.02);
+			}
 		} catch {}
 	}
 
@@ -1538,22 +1589,24 @@
 		return { ox: (vw - w) / 2, oy: (vh - h) / 2, w, h };
 	}
 
-	function showMapPing(nx, ny, who) {
+	function showMapPing(nx, ny, who, kind) {
 		if (!pingLayer) return;
 		const box = getStageBox();
 		const x = box.ox + nx * box.w;
 		const y = box.oy + ny * box.h;
+		const meta = PING_TYPES[kind] || PING_TYPES.ping;
 		const isWater = String(who || "").toLowerCase().includes("water");
-		const color = isWater ? "#56a8e8" : "#d97757";
+		const color = kind && kind !== "ping" ? meta.color : isWater ? "#56a8e8" : "#d97757";
+		const tagText = kind && kind !== "ping" ? `${who || "Ping"} · ${meta.label}` : String(who || "Ping");
 		const el = document.createElement("div");
 		el.className = "ping";
 		el.style.left = `${x}px`;
 		el.style.top = `${y}px`;
 		el.style.setProperty("--pcolor", color);
-		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="core"></span><span class="tag">${String(who || "Ping").replace(/</g, "&lt;")}</span>`;
+		el.innerHTML = `<span class="ring r1"></span><span class="ring r2"></span><span class="pbadge">${meta.svg}</span><span class="tag">${tagText.replace(/</g, "&lt;")}</span>`;
 		pingLayer.appendChild(el);
-		playPingChime();
-		setTimeout(() => el.remove(), 2400);
+		playPingChime(kind || "ping");
+		setTimeout(() => el.remove(), 2800);
 	}
 
 	function renderChatVisibility() {
@@ -1653,19 +1706,25 @@
 					transform: translate(-50%, -50%);
 					pointer-events: none;
 				}
-				.ping .core {
+				.ping .pbadge {
 					position: absolute;
-					left: -4px; top: -4px;
-					width: 8px; height: 8px;
+					left: -19px; top: -19px;
+					width: 38px; height: 38px;
 					border-radius: 50%;
-					background: var(--pcolor);
-					box-shadow: 0 0 0 2px #141415;
-					animation: fadeOut 2.3s var(--ease) forwards;
+					background: rgba(20, 20, 22, 0.92);
+					border: 2px solid var(--pcolor);
+					color: var(--pcolor);
+					display: flex;
+					align-items: center;
+					justify-content: center;
+					box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+					animation: popBadge 2.7s var(--ease) forwards;
 				}
+				.ping .pbadge svg { width: 22px; height: 22px; display: block; }
 				.ping .ring {
 					position: absolute;
-					left: -24px; top: -24px;
-					width: 48px; height: 48px;
+					left: -34px; top: -34px;
+					width: 68px; height: 68px;
 					border-radius: 50%;
 					border: 2px solid var(--pcolor);
 					animation: pulseRing 1.15s var(--ease) 2 forwards;
@@ -1673,25 +1732,103 @@
 				.ping .r2 { animation-delay: 0.22s; }
 				.ping .tag {
 					position: absolute;
-					left: 12px; top: -11px;
+					left: 0; top: 24px;
+					transform: translateX(-50%);
 					background: var(--surface);
 					color: var(--text);
 					border: 1px solid var(--hairline-strong);
 					border-radius: 5px;
-					padding: 2px 6px;
+					padding: 2px 7px;
 					font-size: 11px;
 					font-weight: 500;
 					white-space: nowrap;
-					box-shadow: 0 4px 12px rgba(0,0,0,0.45);
-					animation: fadeOut 2.3s var(--ease) forwards;
+					box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+					animation: fadeOut 2.7s var(--ease) forwards;
+				}
+				@keyframes popBadge {
+					0% { transform: scale(0.45); opacity: 0; }
+					10% { transform: scale(1.1); opacity: 1; }
+					18%, 78% { transform: scale(1); opacity: 1; }
+					100% { transform: scale(0.85); opacity: 0; }
 				}
 				@keyframes pulseRing {
-					0% { transform: scale(0.25); opacity: 0.95; }
-					100% { transform: scale(1.35); opacity: 0; }
+					0% { transform: scale(0.35); opacity: 0.95; }
+					100% { transform: scale(1.55); opacity: 0; }
 				}
 				@keyframes fadeOut {
-					0%, 75% { opacity: 1; }
+					0%, 78% { opacity: 1; }
 					100% { opacity: 0; }
+				}
+				/* Radial League-style Ping Wheel */
+				.wheel {
+					position: fixed;
+					width: 216px;
+					height: 216px;
+					margin-left: -108px;
+					margin-top: -108px;
+					border-radius: 50%;
+					background: rgba(20, 20, 22, 0.92);
+					border: 1px solid rgba(237, 237, 237, 0.18);
+					box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 16px 40px rgba(0,0,0,0.65);
+					pointer-events: none;
+					transform: scale(1);
+					transition: transform 110ms var(--ease);
+				}
+				.wheel-svg {
+					position: absolute;
+					inset: 0;
+					width: 216px;
+					height: 216px;
+				}
+				.wslice {
+					position: absolute;
+					width: 56px;
+					height: 56px;
+					margin-left: -28px;
+					margin-top: -28px;
+					border-radius: 50%;
+					display: flex;
+					flex-direction: column;
+					align-items: center;
+					justify-content: center;
+					gap: 2px;
+					color: var(--scolor);
+					opacity: 0.72;
+					transform: scale(0.94);
+					transition: transform 90ms var(--ease), opacity 90ms var(--ease), background-color 90ms var(--ease);
+				}
+				.wslice svg { width: 28px; height: 28px; display: block; }
+				.wslice span {
+					font-size: 9.5px;
+					font-weight: 600;
+					letter-spacing: 0.03em;
+					color: var(--secondary);
+					white-space: nowrap;
+				}
+				.wslice.active {
+					opacity: 1;
+					transform: scale(1.14);
+					background: rgba(255, 255, 255, 0.07);
+				}
+				.wslice.active span { color: var(--text); }
+				.wcenter {
+					position: absolute;
+					left: 50%; top: 50%;
+					width: 58px; height: 58px;
+					margin-left: -29px; margin-top: -29px;
+					border-radius: 50%;
+					background: var(--surface);
+					border: 1.5px solid var(--hairline-strong);
+					display: flex;
+					align-items: center;
+					justify-content: center;
+					text-align: center;
+					padding: 4px;
+					font-size: 10px;
+					font-weight: 600;
+					letter-spacing: 0.02em;
+					color: var(--text);
+					line-height: 1.1;
 				}
 				.dock {
 					position: fixed;
@@ -1811,12 +1948,26 @@
 				[hidden] { display: none !important; }
 			</style>
 			<div id="pings"></div>
+			<div class="wheel" id="wheel" hidden>
+				<svg class="wheel-svg" viewBox="0 0 216 216" fill="none">
+					<circle cx="108" cy="108" r="102" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
+					<line id="wheelLine" x1="108" y1="108" x2="108" y2="108" stroke="#ededed" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+				</svg>
+				${WHEEL_KEYS.map((k) => {
+					const m = PING_TYPES[k];
+					const rad = (m.angle * Math.PI) / 180;
+					const lx = Math.round(108 + Math.cos(rad) * 72);
+					const ly = Math.round(108 + Math.sin(rad) * 72);
+					return `<div class="wslice" data-kind="${k}" style="left:${lx}px;top:${ly}px;--scolor:${m.color}">${m.svg}<span>${m.label}</span></div>`;
+				}).join("")}
+				<div class="wcenter" id="wheelCenter">Ping</div>
+			</div>
 			<div class="dock">
 				<div class="toasts" id="toasts"></div>
 				<div class="panel" id="panel" hidden>
 					<div class="phead">
 						<span>Chat</span>
-						<span class="phint">Right-click map to ping</span>
+						<span class="phint">Hold right-click for ping wheel</span>
 						<button type="button" class="pclose" id="closeChat" title="Close (Esc)">×</button>
 					</div>
 					<div class="list" id="list"></div>
@@ -1829,6 +1980,18 @@
 		`;
 		document.body.appendChild(overlay);
 		pingLayer = sh.getElementById("pings");
+		wheelUi = {
+			el: sh.getElementById("wheel"),
+			line: sh.getElementById("wheelLine"),
+			center: sh.getElementById("wheelCenter"),
+			slices: Object.fromEntries(WHEEL_KEYS.map((k) => [k, sh.querySelector(`.wslice[data-kind="${k}"]`)])),
+			open: false,
+			anchorX: 0,
+			anchorY: 0,
+			nx: 0.5,
+			ny: 0.5,
+			selected: "ping",
+		};
 		chatUi = {
 			panel: sh.getElementById("panel"),
 			list: sh.getElementById("list"),
@@ -1861,34 +2024,107 @@
 			});
 		}
 
-		// Right-click (or Shift+Click) anywhere on the game stage drops a map ping for both players
-		const triggerPingAt = (clientX, clientY) => {
-			if (!state.role) return;
+		// League-style Radial Ping Wheel: hold Right-click (or Shift+Left-click), drag toward an icon, release to ping!
+		function pickWheelSlice(dx, dy) {
+			const dist = Math.hypot(dx, dy);
+			if (dist < 26) return "ping";
+			const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+			let best = "danger";
+			let bestDiff = 999;
+			for (const k of WHEEL_KEYS) {
+				let diff = Math.abs(deg - PING_TYPES[k].angle);
+				if (diff > 180) diff = 360 - diff;
+				if (diff < bestDiff) {
+					bestDiff = diff;
+					best = k;
+				}
+			}
+			return best;
+		}
+
+		function updateWheelVisual(dx, dy) {
+			const sel = pickWheelSlice(dx, dy);
+			wheelUi.selected = sel;
+			const meta = PING_TYPES[sel] || PING_TYPES.ping;
+			const dist = Math.min(62, Math.hypot(dx, dy));
+			const ang = Math.atan2(dy, dx);
+			wheelUi.line.setAttribute("x2", String(Math.round(108 + Math.cos(ang) * dist)));
+			wheelUi.line.setAttribute("y2", String(Math.round(108 + Math.sin(ang) * dist)));
+			wheelUi.line.setAttribute("stroke", meta.color);
+			wheelUi.center.textContent = meta.label;
+			wheelUi.center.style.borderColor = sel === "ping" ? "rgba(237,237,237,0.22)" : meta.color;
+			wheelUi.center.style.color = sel === "ping" ? "#ededed" : meta.color;
+			for (const k of WHEEL_KEYS) {
+				wheelUi.slices[k].classList.toggle("active", k === sel);
+			}
+		}
+
+		function openWheelAt(clientX, clientY) {
 			const box = getStageBox();
 			const nx = (clientX - box.ox) / box.w;
 			const ny = (clientY - box.oy) / box.h;
-			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
-			const who = myCharName();
-			const rx = Math.round(nx * 1000) / 1000;
-			const ry = Math.round(ny * 1000) / 1000;
-			showMapPing(rx, ry, who);
-			sendNet({ type: "ping-mark", nx: rx, ny: ry, who });
-		};
+			if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return false;
+			wheelUi.open = true;
+			wheelUi.anchorX = Math.max(116, Math.min(window.innerWidth - 116, clientX));
+			wheelUi.anchorY = Math.max(116, Math.min(window.innerHeight - 116, clientY));
+			wheelUi.nx = Math.round(nx * 1000) / 1000;
+			wheelUi.ny = Math.round(ny * 1000) / 1000;
+			wheelUi.el.style.left = `${wheelUi.anchorX}px`;
+			wheelUi.el.style.top = `${wheelUi.anchorY}px`;
+			wheelUi.el.hidden = false;
+			updateWheelVisual(0, 0);
+			return true;
+		}
+
+		function closeWheel(commit) {
+			if (!wheelUi || !wheelUi.open) return;
+			const kind = wheelUi.selected || "ping";
+			const nx = wheelUi.nx;
+			const ny = wheelUi.ny;
+			wheelUi.open = false;
+			wheelUi.el.hidden = true;
+			if (commit) {
+				const who = myCharName();
+				showMapPing(nx, ny, who, kind);
+				sendNet({ type: "ping-mark", nx, ny, who, kind });
+			}
+		}
 
 		window.addEventListener("contextmenu", (e) => {
 			if (!state.role) return;
 			const path = e.composedPath ? e.composedPath() : [];
 			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
 			e.preventDefault();
-			triggerPingAt(e.clientX, e.clientY);
 		});
 
 		window.addEventListener("mousedown", (e) => {
-			if (!state.role || !e.shiftKey || e.button !== 0) return;
+			if (!state.role) return;
+			const isWheelBtn = e.button === 2 || (e.button === 0 && e.shiftKey);
+			if (!isWheelBtn) return;
 			const path = e.composedPath ? e.composedPath() : [];
 			if (path.some((el) => el && (el.id === "fw-coop-hud" || el.id === "fw-coop-overlay"))) return;
+			if (openWheelAt(e.clientX, e.clientY)) {
+				e.preventDefault();
+				e.stopPropagation();
+			}
+		}, true);
+
+		window.addEventListener("mousemove", (e) => {
+			if (!wheelUi || !wheelUi.open) return;
+			updateWheelVisual(e.clientX - wheelUi.anchorX, e.clientY - wheelUi.anchorY);
+		}, true);
+
+		window.addEventListener("mouseup", (e) => {
+			if (!wheelUi || !wheelUi.open) return;
 			e.preventDefault();
-			triggerPingAt(e.clientX, e.clientY);
+			closeWheel(true);
+		}, true);
+
+		window.addEventListener("keydown", (e) => {
+			if (e.key === "Escape" && wheelUi?.open) {
+				e.preventDefault();
+				closeWheel(false);
+			}
 		}, true);
 	}
 
@@ -1982,6 +2218,7 @@
 		forceStartLevel,
 		forceReturnMenu,
 		discoverLiveGame,
+		showMapPing,
 		getHooked: () => hooked,
 		hasGame: () => Boolean(discoverLiveGame()),
 		hasLevel: () => Boolean(liveLevel),
