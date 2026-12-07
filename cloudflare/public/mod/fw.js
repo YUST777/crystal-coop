@@ -94,6 +94,40 @@
 	let reconnectTimer = null;
 	let lastWorldSentAt = 0;
 	let lastMeSentAt = 0;
+	let worldTickCount = 0;
+	let mechProtoHooked = false;
+	let remoteMechState = null;
+	let lastMyPos = null;
+	let localTeleportUntil = 0;
+
+	function resetSyncTrackers() {
+		remoteMechState = null;
+		lastMyPos = null;
+		localTeleportUntil = 0;
+		worldTickCount = 0;
+	}
+
+	function ensureMechanismHook(lvl) {
+		if (mechProtoHooked || !lvl || !lvl.myMechanisms) return;
+		const first = Object.values(lvl.myMechanisms)[0];
+		if (!first) return;
+		const MP = Object.getPrototypeOf(first);
+		if (!MP || typeof MP.bound__checkState !== "function") return;
+		mechProtoHooked = true;
+		const origCheck = MP.bound__checkState;
+		MP.bound__checkState = function (...args) {
+			if (state.role === "guest" && state.peerOnline && remoteMechState) {
+				const rm = remoteMechState[String(this._index)];
+				if (rm) {
+					this.timedActive = rm.timed;
+					this._value = rm.val;
+					this.setState(rm.active);
+					return rm.active;
+				}
+			}
+			return origCheck.apply(this, args);
+		};
+	}
 
 	const p1Input = { l: 0, r: 0, u: 0 };
 	const p2Input = { l: 0, r: 0, u: 0 };
@@ -444,8 +478,10 @@
 			const orig = GP.bound__StartGame;
 			GP.bound__StartGame = function (levelNum, ...rest) {
 				liveGame = this;
+				resetSyncTrackers();
 				const res = orig.call(this, levelNum, ...rest);
 				liveLevel = this.m_level || liveLevel;
+				ensureMechanismHook(liveLevel);
 				if (!applyingRemoteCmd && state.role && state.peerOnline) {
 					sendNet({ type: "cmd", action: "start", level: +levelNum });
 				}
@@ -522,6 +558,7 @@
 			const orig = LP.bound__Update;
 			LP.bound__Update = function (ev) {
 				liveLevel = this;
+				ensureMechanismHook(this);
 
 				if (state.role) {
 					this.l_isPressed = !!p1Input.l;
@@ -539,14 +576,29 @@
 					// 30 Hz high-responsiveness sync (~33ms)
 					if (state.role === "host" && now - lastWorldSentAt >= 33) {
 						lastWorldSentAt = now;
+						worldTickCount++;
+						const includeSleeping = worldTickCount % 3 === 0;
 						const dyn = [];
 						const bodies = getDynamicBodies(this);
 						for (let i = 0; i < bodies.length; i++) {
 							const b = bodies[i];
-							if (b.IsSleeping && b.IsSleeping()) continue;
+							if (!includeSleeping && b.IsSleeping && b.IsSleeping()) continue;
 							const pos = b.GetPosition();
 							const vel = b.GetLinearVelocity();
 							dyn.push([i, r3(pos.x), r3(pos.y), r3(vel.x), r3(vel.y), r3(b.GetAngle())]);
+						}
+						const mech = [];
+						if (this.myMechanisms) {
+							for (const k of Object.keys(this.myMechanisms)) {
+								const m = this.myMechanisms[k];
+								if (!m) continue;
+								mech.push([
+									String(m._index !== undefined ? m._index : k),
+									m.outputActive ? 1 : 0,
+									m.timedActive ? 1 : 0,
+									r3(m._value || 0),
+								]);
+							}
 						}
 						sendNet({
 							type: "world",
@@ -554,20 +606,30 @@
 							p1: readBodyVec(this.pers1),
 							p2: readBodyVec(this.pers2),
 							dyn,
+							mech,
 						});
-					} else if (state.role === "guest" && now - lastMeSentAt >= 33) {
-						lastMeSentAt = now;
+					} else if (state.role === "guest") {
 						const myNum = myPlayerNum();
 						const myBody = myNum === 1 ? this.pers1 : this.pers2;
-						const mine = myInputObj();
-						sendNet({
-							type: "me",
-							p: myNum,
-							v: readBodyVec(myBody),
-							l: mine.l,
-							r: mine.r,
-							u: mine.u,
-						});
+						const p = myBody.GetPosition();
+						let teleported = false;
+						if (lastMyPos && Math.hypot(p.x - lastMyPos.x, p.y - lastMyPos.y) > 3.0) {
+							localTeleportUntil = now + 380;
+							teleported = true;
+						}
+						lastMyPos = { x: p.x, y: p.y };
+						if (teleported || now - lastMeSentAt >= 33) {
+							lastMeSentAt = now;
+							const mine = myInputObj();
+							sendNet({
+								type: "me",
+								p: myNum,
+								v: readBodyVec(myBody),
+								l: mine.l,
+								r: mine.r,
+								u: mine.u,
+							});
+						}
 					}
 				}
 				return result;
@@ -635,6 +697,7 @@
 		state.wsConnected = false;
 		state.pingMs = null;
 		resetInputs();
+		resetSyncTrackers();
 		updateHud();
 	}
 
@@ -740,17 +803,37 @@
 					return;
 				}
 				if (!liveLevel) return;
+				ensureMechanismHook(liveLevel);
+
+				if (Array.isArray(msg.mech)) {
+					const nextMech = {};
+					for (const item of msg.mech) {
+						nextMech[String(item[0])] = {
+							active: Boolean(item[1]),
+							timed: Boolean(item[2]),
+							val: typeof item[3] === "number" ? item[3] : 0,
+						};
+					}
+					remoteMechState = nextMech;
+				}
+
+				const nowMs = performance.now();
+				const allowSelfCorrection = nowMs >= localTeleportUntil;
 				const myNum = myPlayerNum();
 				if (Array.isArray(msg.p1)) {
 					if (myNum === 1) {
-						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 1.35, 1.35, 1.0, 0);
+						if (allowSelfCorrection) {
+							applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 2.4, 2.4, 1.0, 0);
+						}
 					} else {
 						applyBodySync(liveLevel.pers1, msg.p1[0], msg.p1[1], msg.p1[2], msg.p1[3], null, 0.8, 0.08, 0.55, leadSec);
 					}
 				}
 				if (Array.isArray(msg.p2)) {
 					if (myNum === 2) {
-						applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 1.35, 1.35, 1.0, 0);
+						if (allowSelfCorrection) {
+							applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 2.4, 2.4, 1.0, 0);
+						}
 					} else {
 						applyBodySync(liveLevel.pers2, msg.p2[0], msg.p2[1], msg.p2[2], msg.p2[3], null, 0.8, 0.08, 0.55, leadSec);
 					}
@@ -760,7 +843,7 @@
 					for (const item of msg.dyn) {
 						const b = bodies[item[0]];
 						if (b) {
-							applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.8, 0.12, 0.55, leadSec);
+							applyBodySync(b, item[1], item[2], item[3], item[4], item[5], 0.65, 0.05, 0.6, leadSec);
 						}
 					}
 				}
